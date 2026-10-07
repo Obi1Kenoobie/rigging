@@ -1,9 +1,14 @@
 import os
+import logging
+
 import maya.cmds as cmds
 import maya.api.OpenMaya as om
 
 from rigging.utils import data_io, common, api, globals, math
 from rigging.utils.name import Name
+
+
+logger = logging.getLogger(__name__)
 
 SHAPES_PATH = os.path.dirname(os.path.realpath(__file__)) + "\\_shapes"
 
@@ -103,11 +108,12 @@ def export_shape(dag_node, file_name=None, asset_name=None, file_path=None, worl
         file_name = dag_node
     data = get_shape_data(dag_node, world=world)
     data_io.data_io(data=data, mode='export', file_name=file_name, asset_name=asset_name, file_path=file_path, file_type='controlShape', force_export=force_export)
-    print('Exported {0} shape data to: {1}/{0}.json'.format(dag_node, file_path))
+    logger.info('Exported %s shape data to: %s/%s.json', dag_node, file_path, dag_node)
 
 def import_shape(file_name=None, file_path=None):
     data = data_io.data_io(mode='import', file_name=file_name, file_path=file_path)
-    print('Imported {0} shape data from: {1}/{0}.json'.format(file_name, file_path))
+    # debug level: this runs for every control built
+    logger.debug('Imported %s shape data from: %s/%s.json', file_name, file_path, file_name)
     return data
 
 def is_nurbsCurve(curve_shape):

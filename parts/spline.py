@@ -133,13 +133,29 @@ class Spline(object):
     @staticmethod
     def _connect_drivers(driver_nodes, curve_shape):
         for i in range(len(driver_nodes)):
-            if cmds.objectType(driver_nodes[i], isType='pointMatrixMult'):
-                cmds.connectAttr(driver_nodes[i] + '.output', curve_shape + '.controlPoints[{}]'.format(i))
-            else:
+            # tangent points are pointMatrixMult nodes (created as pointMatrixMultDL in Maya 2027+), positions
+            # are decomposeMatrix nodes
+            if cmds.objectType(driver_nodes[i], isType='decomposeMatrix'):
                 cmds.connectAttr(driver_nodes[i] + '.outputTranslate', curve_shape + '.controlPoints[{}]'.format(i))
+            else:
+                cmds.connectAttr(driver_nodes[i] + '.output', curve_shape + '.controlPoints[{}]'.format(i))
 
 
 class SplineSampler(Spline):
+    """ Spline driven by the given transforms and sampled into matrices/driven transforms.
+
+        Args (on top of Spline ones):
+            driven (list[str] | None): transforms driven by the samples (None entries are skipped).
+            sample_params (list[float] | None): samples position along the curve (0-1), evenly spread if None.
+            up_axis (str): samples up axis (eg: +y).
+            offset_matrix (bool): if True drives the driven offsetParentMatrix, otherwise their srt.
+            twist (bool): if True the up vector is interpolated from the drivers up axis along the curve.
+            object_up (str | None): up object used when twist is False.
+            stretch (bool): if True adds stretch/compress attributes to the drivers.
+            aim_next (bool): if True every sample aims at the next sample instead of following the
+                curve tangent (the last one aims away from the previous sample). The up vector
+                (twist) is the same one the curve tangent mode uses.
+    """
     def __init__(self,
                  name,
                  drivers=[],
@@ -159,7 +175,8 @@ class SplineSampler(Spline):
                  add_to_tags=None,
                  suffix='crv',
                  stretch=True,
-                 length_attr=False
+                 length_attr=False,
+                 aim_next=False
                  ):
                     
         if stretch and not length_attr:
@@ -181,6 +198,7 @@ class SplineSampler(Spline):
         self.object_up = object_up
         self.offset_matrix = offset_matrix
         self.sample_params = sample_params
+        self.aim_next = aim_next
 
         if not self.sample_params and self.driven:
             self.sample_params = lerp(0.0001, 0.9999, num=len(driven))
@@ -192,12 +210,15 @@ class SplineSampler(Spline):
         
         if stretch:
             self._stretch_setup()
-        if driven:
-            self._connect_driven()
+        # up vector setup comes before the aim setup, which reads the motion paths up vectors
         if twist:
             self._twist_setup()
         if not twist:
             self._connect_up_vector()
+        if aim_next:
+            self._aim_setup()
+        if driven:
+            self._connect_driven()
 
     def _create_samples(self):
         motion_paths = []
@@ -245,6 +266,46 @@ class SplineSampler(Spline):
                         cmds.connectAttr(decomp + '.outputTranslate', obj + '.translate')
                         cmds.connectAttr(decomp + '.outputRotate', obj + '.rotate')
                         cmds.connectAttr(decomp + '.outputScale', obj + '.scale')
+
+    def _aim_setup(self):
+        """ Aims each sample at the next one, the last sample aims away from the previous one.
+            The secondary axis is aligned to the sample motion path up vector, keeping the twist.
+        """
+        if len(self.sample_matrices) < 2:
+            return
+
+        aim_vec = list(AXIS_STR_TO_MVEC[self.aim_axis])
+        up_vec = list(AXIS_STR_TO_MVEC[self.up_axis])
+        # positions are read from the non aimed samples, aiming doesn't move them
+        targets = list(self.sample_matrices)
+        last = len(targets) - 1
+        aim_nodes = []
+        for i, mpath in enumerate(self.motion_paths):
+            aim_node = common.create_node('aimMatrix', self.sample_base_names[i], add_to_tags='aim')
+            if i < last:
+                target = targets[i + 1]
+                primary_axis = aim_vec
+            else:
+                target = targets[i - 1]
+                primary_axis = [-v for v in aim_vec]
+
+            cmds.connectAttr(targets[i] + '.outputMatrix', aim_node + '.inputMatrix')
+            cmds.connectAttr(target + '.outputMatrix', aim_node + '.primaryTargetMatrix')
+            cmds.setAttr(aim_node + '.primaryMode', 1)
+            cmds.setAttr(aim_node + '.primaryInputAxis', *primary_axis, type='double3')
+
+            # align mode: secondary axis follows the same world up vector the motion path uses
+            cmds.setAttr(aim_node + '.secondaryMode', 2)
+            cmds.setAttr(aim_node + '.secondaryInputAxis', *up_vec, type='double3')
+            up_source = cmds.listConnections(mpath + '.worldUpVector', source=True, destination=False, plugs=True)
+            if up_source:
+                cmds.connectAttr(up_source[0], aim_node + '.secondaryTargetVector')
+            else:
+                cmds.setAttr(aim_node + '.secondaryTargetVector', *cmds.getAttr(mpath + '.worldUpVector')[0], type='double3')
+
+            aim_nodes.append(aim_node)
+
+        self.sample_matrices = aim_nodes
 
     def _connect_up_vector(self):
         up_node = transform.create_axis_nodes(self.object_up, axes=[self.up_axis], position=False, local=True)[0]

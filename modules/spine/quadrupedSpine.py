@@ -1,6 +1,7 @@
 import maya.cmds as cmds
 import maya.api.OpenMaya as om
 
+from rigging.guides.guide import chain
 from rigging.modules.module import RigModule
 
 from rigging.parts.control import Control
@@ -14,6 +15,18 @@ from rigging.utils.name import create_chain_names
 
 
 class QuadrupedSpine(RigModule):
+    """Quadruped spine module: body, pelvis, chest, mid spine and hip controls,
+    with a spline sampled into bones.
+
+    Args:
+        name (str): Module name.
+        inputs (dict): 'spine' drives the body control.
+        matrices (dict): 'pelvis', 'chest', 'spine_end', 'hip_l', 'hip_r' matrices.
+        parent (str): Module top group parent.
+        shape_up (str): Controls shape up axis.
+        shape_aim (str): Controls shape aim axis.
+        bones_number (int): Number of bone samples along the spine spline.
+    """
     def __init__(self, 
                  name='spine', 
                  inputs={'spine' : 'body_offset_ctrl'}, 
@@ -47,7 +60,7 @@ class QuadrupedSpine(RigModule):
 
     def _drive_spine_ctrl(self):
             # build spline
-            spine_spline = SplineSampler('spine',
+            spine_spline = SplineSampler(self.name,
                                          drivers=[self.pelvis_ctrl.ctrl, self.chest_ctrl.ctrl],
                                          driven = [None, self.spine_ctrl.top, None],
                                          attr_objs=[self.pelvis_ctrl.ctrl, self.chest_ctrl.ctrl],
@@ -64,7 +77,8 @@ class QuadrupedSpine(RigModule):
                                          add_to_tags=['driver'],
                                          suffix='crv',
                                          stretch=False,
-                                         length_attr=False)
+                                         length_attr=False,
+                                         aim_next=False)
             
             cmds.setAttr(f'{spine_spline.curve}.v', False)
             cmds.parent(spine_spline.curve, self.hierarchy['ik'])
@@ -76,7 +90,7 @@ class QuadrupedSpine(RigModule):
             sample_srt = Base(name,om.MMatrix(), parent=self.hierarchy['ikfk'], zero=False)
             self.bones_samples.append(sample_srt.obj)
         
-        bones_spline = SplineSampler('spine',
+        bones_spline = SplineSampler(self.name,
                                      drivers=[self.pelvis_ctrl.ctrl, self.spine_ctrl.ctrl, self.chest_ctrl.ctrl, self.spine_end.obj],
                                      driven = self.bones_samples,
                                      attr_objs=[self.pelvis_ctrl.ctrl, self.spine_ctrl.ctrl, self.chest_ctrl.ctrl],
@@ -93,12 +107,35 @@ class QuadrupedSpine(RigModule):
                                      add_to_tags=['bones'],
                                      suffix='crv',
                                      stretch=True,
-                                     length_attr=True)
+                                     length_attr=True,
+                                     aim_next=True)
 
         cmds.setAttr(f'{bones_spline.curve}.v', False)
         cmds.parent(bones_spline.curve, self.hierarchy['ik'])
     
-    def build(self):
+    def guide_spec(self, **guide_options):
+        # spine aims +z along the back, +y up, the right hip is the behavior mirrored left hip
+        specs = chain(['pelvis', 'chest', 'spine_end'], [(0.0, 100.0, -45.0), (0.0, 102.0, 25.0), (0.0, 104.0, 45.0)],
+                      aim_axis='+z', up_axis='+y', up='+y', size=5.0)
+        specs[0]['aim'] = 'chest'
+        specs.append({'key': 'hip_l', 'position': (10.0, 95.0, -50.0), 'parent': 'pelvis', 'orient': 'parent', 'size': 3.0})
+        specs.append({'key': 'hip_r', 'mirror': 'hip_l'})
+        return specs
+
+    def outputs(self):
+        # body, pelvis, chest, hips and spineEnd are rig-wide names, other modules default inputs use them
+        outputs = {'body': 'body_ctrl',
+                   'pelvis': 'pelvis_ctrl',
+                   'chest': 'chest_ctrl',
+                   'spine end': 'spineEnd_srt',
+                   'hip l': 'hip_l_ctrl',
+                   'hip r': 'hip_r_ctrl',
+                   'middle': self.node_name(suffix='ctrl')}
+        for i in range(1, self.bones_number + 1):
+            outputs['bone {:02d}'.format(i)] = self.node_name(index=i, tags='bone')
+        return outputs
+
+    def build(self, **kwargs):
         # Building controls
 
         self.body_ctrl = Control('body',
@@ -161,7 +198,7 @@ class QuadrupedSpine(RigModule):
                                    size=4,
                                    line_width=3.0)
         
-        self.spine_ctrl = Control('spine',
+        self.spine_ctrl = Control(self.name,
                                    om.MMatrix(),
                                    lock_s='xyz',
                                    shape_type='square',

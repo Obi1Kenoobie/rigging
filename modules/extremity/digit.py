@@ -1,6 +1,7 @@
 import maya.cmds as cmds
 import maya.api.OpenMaya as om
 
+from rigging.guides.guide import chain
 from rigging.modules.module import RigModule
 
 from rigging.parts.control import Control, ControlChain
@@ -11,6 +12,15 @@ from rigging.utils.connect import matrix_constraint
 
 
 class Digit(RigModule):
+    """Finger/toe module: FK metacarpal control plus a 3 controls FK digit chain.
+
+    Args:
+        name (str): Module name.
+        inputs (dict): 'digit' drives the metacarpal control (or the digit chain if is_thumb).
+        matrices (dict): 'metacarpal', 'digit_01', 'digit_02', 'digit_03' matrices.
+        parent (str): Module top group parent.
+        is_thumb (bool): If True skips the metacarpal control.
+    """
     def __init__(self, 
                  name='index_l', 
                  inputs={'digit' : 'hand_01_l_ikfk_srt'}, 
@@ -30,7 +40,29 @@ class Digit(RigModule):
                                     parent=parent, 
                                     **kwargs)
     
-    def build(self):
+    def guide_spec(self, **guide_options):
+        # bones aim down +x, +y points toward the bend (back of the hand), the end guide gives digit_03 its aim
+        if self.is_thumb:
+            keys = ['digit_01', 'digit_02', 'digit_03', 'digit_end']
+            positions = [(73.0, 143.0, 3.0), (75.0, 142.0, 7.0), (77.0, 141.5, 10.0), (79.0, 141.0, 12.5)]
+        else:
+            keys = ['metacarpal', 'digit_01', 'digit_02', 'digit_03', 'digit_end']
+            positions = [(73.0, 145.0, 1.0), (80.0, 145.0, 2.0), (84.0, 145.0, 2.0), (87.0, 145.0, 2.0), (89.5, 145.0, 2.0)]
+        specs = chain(keys, positions, up='+y', size=1.0)
+        for spec in specs:
+            if spec['key'].startswith('digit_0'):
+                spec['up'] = ['digit_01', 'digit_02', 'digit_03']
+                spec['up_fallback'] = '+y'
+        specs[-1]['output'] = False
+        return specs
+
+    def outputs(self):
+        outputs = {} if self.is_thumb else {'metacarpal': self.node_name(tags='metacarpal', suffix='ctrl', tags_first=True)}
+        for i in range(1, 4):
+            outputs['{:02d}'.format(i)] = self.node_name(index=i, suffix='ctrl')
+        return outputs
+
+    def build(self, **kwargs):
         parent = self.hierarchy['fk']
         
         # Building controls

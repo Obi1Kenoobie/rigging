@@ -12,6 +12,17 @@ from rigging.utils.connect import matrix_constraint, connect, constraint
 
 
 class Hand(RigModule):
+    """IK/FK hand module. The blended hand transform is stored in self.output.
+
+    Args:
+        name (str): Module name.
+        inputs (dict): 'hand_fk' drives the FK hand control, 'hand_ik' the IK hand control,
+            'hand_ik_driver_position' the IK side position of the IKFK blend.
+        matrices (dict): 'hand' matrix.
+        spaces (dict): Space names and drivers for the IK hand control.
+        parent (str): Module top group parent.
+        ikfk (str): IKFK blend attribute (eg. 'global_ctrl.l_arm').
+    """
     def __init__(self, 
                  name='hand_l', 
                  inputs={'hand_fk' : 'lowerarm_l_fk_ctrl', 
@@ -34,11 +45,23 @@ class Hand(RigModule):
                                    spaces=spaces, 
                                    **kwargs)
 
+    def guide_spec(self, **guide_options):
+        # hand aims +x at the end guide, +y points back like the arm bend
+        return [{'key': 'hand', 'position': (70.0, 145.0, -2.0), 'up': '-z', 'size': 3.0},
+                {'key': 'hand_end', 'position': (80.0, 145.0, -2.0), 'parent': 'hand', 'output': False, 'size': 1.5}]
 
+    def outputs(self):
+        return {'output': self.node_name(index=1, tags='ikfk'),
+                'fk': self.node_name(tags='fk', suffix='ctrl'),
+                'ik': self.node_name(tags='ik', suffix='ctrl'),
+                'ik output': self.node_name(index=1, tags='ik'),
+                'fk output': self.node_name(index=1, tags='fk')}
+
+    def build(self, **kwargs):
+        # module ik/fk groups visibility follows the IKFK blend
         cmds.connectAttr(self.ikfk, '{}.ik'.format(self.top_group))
         cmds.connectAttr(self.ikfk + 'Reversed', '{}.fk'.format(self.top_group))
 
-    def build(self):
         # Building controls
         
         # FK hand control

@@ -1,8 +1,10 @@
+import getpass
 import json
 import os
 import maya.cmds as cmds
 
-DEFAULT_PATH = 'C://Users//{}//Documents//maya'.format(os.environ['USER'])
+# getuser() reads USER and falls back to USERNAME (always set on Windows), importing never fails
+DEFAULT_PATH = 'C://Users//{}//Documents//maya'.format(getpass.getuser())
 
 
 class Data(object):
@@ -98,7 +100,7 @@ def data_io(data=None, mode='export', file_name=None, asset_name=None, file_path
     if not os.path.exists(path):
         os.makedirs(path)
 
-    full_path = '{}\{}.json'.format(path, file_name)
+    full_path = '{}\\{}.json'.format(path, file_name)
 
     if mode == 'export':
         if os.path.exists(full_path) and force_export is False:

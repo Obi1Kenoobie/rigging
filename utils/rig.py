@@ -1,8 +1,13 @@
+import logging
+
 import maya.cmds as cmds
 import maya.api.OpenMaya as om
 
 from rigging.parts.control import Control
 from rigging.utils import common, math, attribute, connect, name, globals
+
+
+logger = logging.getLogger(__name__)
 
 
 class Rig(object):
@@ -21,7 +26,7 @@ class Rig(object):
             root_ctrl (str): root control base name 
     """
 
-    def __init__(self, asset_name, matrix=om.MMatrix(), shape_up='+y', shape_aim='+x', rig_type='anim', rig=True, extras=True, geo=True, skeleton=True, spaces=True,
+    def __init__(self, asset_name, matrix=om.MMatrix(), shape_up='+y', shape_aim='+z', rig_type='anim', rig=True, extras=True, geo=True, skeleton=True, spaces=True,
                  lods=['proxy', 'anim', 'render'], ikfk=None, global_ctrl='global', main_ctrl='body_offset_tmp', 
                  root_ctrl='root'):
         # main rig object variables.
@@ -56,18 +61,18 @@ class Rig(object):
         self._build_rig_structure()
         
         # rig modules get built here.
-        print('\n --------BUILDING MODULES START------- \n')
+        logger.info('--------BUILDING MODULES START-------')
         self.build()
-        print('\n --------BUILDING MODULES END------- \n')
+        logger.info('--------BUILDING MODULES END-------')
 
         # replacing temporary inputs with driver objects
-        print('\n --------REPLACING TEMPORARY INPUTS------- \n')
+        logger.info('--------REPLACING TEMPORARY INPUTS-------')
         replace_temporary_inputs()
-        
+
         # anything that needs to be done after building the rig goes here.
-        print('\n --------POST BUILD START------- \n')
+        logger.info('--------POST BUILD START-------')
         self.post_build()
-        print('\n --------POST BUILD START------- \n')
+        logger.info('--------POST BUILD END-------')
 
         # parenting modules control sets under main control set.
         for module in self.rig_modules:
@@ -76,9 +81,9 @@ class Rig(object):
             cmds.sets(module.module_ctrls_set, add=self.controls_set)
         
         # cleaning up
-        print('\n --------CLEAN UP START------- \n')
+        logger.info('--------CLEAN UP START-------')
         self.clean_up()
-        print('\n --------CLEAN UP END------- \n')
+        logger.info('--------CLEAN UP END-------')
 
         
     def _build_rig_structure(self):
@@ -192,17 +197,30 @@ class Rig(object):
         pass
 
 def replace_temporary_inputs():
-    tmp_inputs = cmds.ls('*_tmpinp')
-    for node in tmp_inputs:
-        dict_attrs =cmds.listAttr(node, ud=True)
+    """ Reconnects the stored connections of temporary inputs (*_tmpinp) to their real input node
+    and deletes them. Temporary inputs whose real node doesn't exist are kept, so the modules
+    they drive stay connected, and reported.
+
+    Returns:
+        list[str]: Temporary inputs left in the scene (real input node missing).
+    """
+    missing = []
+    for node in cmds.ls('*_tmpinp'):
         input_node = node.replace('_tmpinp', '')
-        if cmds.objExists(input_node):
-            print(input_node)
-            print(dict_attrs)
-            for attr in dict_attrs:
-                conn_dict = attribute.get_attribute_dict(node, attr)
-                conn_dict['attributes'][0] = input_node
-                connect.rebuild_connection(conn_dict)
-                print('{} has been rebuilt.'.format(attr))
+        if not cmds.objExists(input_node):
+            missing.append(node)
+            continue
+
+        dict_attrs = cmds.listAttr(node, ud=True) or []
+        logger.debug('Replacing %s with %s, connections: %s', node, input_node, dict_attrs)
+        for attr in dict_attrs:
+            conn_dict = attribute.get_attribute_dict(node, attr)
+            conn_dict['attributes'][0] = input_node
+            connect.rebuild_connection(conn_dict)
+            logger.info('%s has been rebuilt.', attr)
         cmds.delete(node)
+
+    if missing:
+        logger.warning('Temporary inputs kept, input nodes not found: %s', ', '.join(missing))
+    return missing
     

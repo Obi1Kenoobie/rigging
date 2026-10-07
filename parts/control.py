@@ -38,6 +38,7 @@ class Control(Base):
                  space_names=None,
                  space_drivers=None,
                  split_channels=False,
+                 orient_only=False,
                  pivot_ctrl=False):
 
         super(Control, self).__init__(name, 
@@ -59,7 +60,8 @@ class Control(Base):
                                       keep_rotation=keep_rotation,
                                       space_names=space_names,
                                       space_drivers=space_drivers,
-                                      split_channels=split_channels)
+                                      split_channels=split_channels,
+                                      orient_only=orient_only)
         
         self.ctrl = self.obj
         self.control = self.base
@@ -124,6 +126,7 @@ class ControlChain(BaseChain):
                  space_names=None,
                  space_drivers=None,
                  split_channels=False,
+                 orient_only=False,
                  pivot_ctrl=False):
         super(ControlChain, self).__init__(name,
                                            matrices,
@@ -144,7 +147,8 @@ class ControlChain(BaseChain):
                                            keep_rotation=keep_rotation,
                                            space_drivers=space_drivers,
                                            space_names=space_names,
-                                           split_channels=split_channels)
+                                           split_channels=split_channels,
+                                           orient_only=orient_only)
 
         self.ctrls = self.objs
         self.controls = self.bases

@@ -173,12 +173,18 @@ class IKFKMatchUI(QtWidgets.QDialog):
             
             cmds.sl(cl=True)
 
+ikfkmatch_ui = None
+
+
 def run():
-    try:
-        ikfkmatch_ui.close() # pylint: disable=E0601
-        ikfkmatch_ui.deleteLater()
-    except:
-        pass
+    global ikfkmatch_ui
+    if ikfkmatch_ui is not None:
+        try:
+            ikfkmatch_ui.close()
+            ikfkmatch_ui.deleteLater()
+        except RuntimeError:
+            # Qt object already deleted (eg. window closed by the user)
+            pass
 
     ikfkmatch_ui = IKFKMatchUI()
     ikfkmatch_ui.show()

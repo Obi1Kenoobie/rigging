@@ -27,14 +27,15 @@ class Base(object):
                  keep_rotation=False,
                  space_drivers=None,
                  space_names=None,
-                 split_channels=False):
+                 split_channels=False,
+                 orient_only=False):
         self.syntax_list = syntax_list
         self.add_to_tags = add_to_tags
         self.suffix = suffix
-        if last:
-            self.suffix = 'end'
+        # 'end' is an index in the naming convention, never a suffix (eg. tail_end_srt)
+        index = 'end' if last else None
 
-        self.namer = Name(name, suffix=self.suffix)
+        self.namer = Name(name, index=index, suffix=self.suffix)
         self.name = self.namer.create_name(syntax_list=self.syntax_list)
         self.side = self.namer.side
         self.matrix = matrix
@@ -132,11 +133,8 @@ class Base(object):
                       space_drivers=space_drivers,
                       space_names=space_names,
                       split_channels=split_channels,
+                      orient_only=orient_only,
                       store=True)
-
-    @staticmethod
-    def _create_transform(obj_type, name):
-        return common.create_node(obj_type, name, syntax_list)
 
     def create_zero(self):
         return common.create_node('transform', self.name, syntax_list=self.syntax_list, suffix=self.suffix, add_to_tags=self.add_to_tags, add_to_suffix='zero')
@@ -180,7 +178,8 @@ class BaseChain(object):
                  keep_rotation=False,
                  space_drivers=None,
                  space_names=None,
-                 split_channels=False):
+                 split_channels=False,
+                 orient_only=False):
         self.syntax_list = syntax_list
         self.suffix = suffix
         self.namer = Name(name, suffix=self.suffix)
@@ -233,7 +232,8 @@ class BaseChain(object):
                             keep_rotation=keep_rotation,
                             space_drivers=space_drivers,
                             space_names=space_names,
-                            split_channels=split_channels)
+                            split_channels=split_channels,
+                            orient_only=orient_only)
 
             self.zeros.append(base_obj.zero)
             self.spcs.append(base_obj.spc)

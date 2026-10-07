@@ -108,9 +108,35 @@ COLOR_SIDE_TO_STR = {'': 'yellow',
                      'lb': 'blue',
                      'rf': 'red',
                      'rb': 'red'}
-COLOR_INDEX = [17, 22, 25, 6, 18, 5, 13, 20, 12, 14, 26, 7, 9, 10, 24, 11, 16, 2, 3, 1]
-COLOR_STR_TO_INDEX = dict(zip(COLOR_STR, COLOR_INDEX))
-COLOR_INDEX_TO_STR = dict(zip(COLOR_STR, COLOR_INDEX))
+# Maya default index palette, one index per COLOR_STR name. Maya only has two greys (2: 0.25, 3: 0.6),
+# so 'grey' and 'light grey' share index 3
+COLOR_STR_TO_INDEX = {'yellow': 17,
+                      'light yellow': 22,
+                      'dark yellow': 25,
+                      'blue': 6,
+                      'light blue': 18,
+                      'dark blue': 5,
+                      'red': 13,
+                      'light red': 20,
+                      'dark red': 12,
+                      'green': 14,
+                      'light green': 26,
+                      'dark green': 7,
+                      'magenta': 9,
+                      'brown': 10,
+                      'light brown': 24,
+                      'dark brown': 11,
+                      'white': 16,
+                      'grey': 3,
+                      'light grey': 3,
+                      'dark grey': 2,
+                      'black': 1}
+COLOR_INDEX = [COLOR_STR_TO_INDEX[name] for name in COLOR_STR]
+# index to name, the first name wins on shared indices
+COLOR_INDEX_TO_STR = {}
+for _name in COLOR_STR:
+    COLOR_INDEX_TO_STR.setdefault(COLOR_STR_TO_INDEX[_name], _name)
+del _name
 
 OVERRIDE_TYPES = ['transform', 'mesh', 'nurbsCurve', 'nurbsSurface']
 

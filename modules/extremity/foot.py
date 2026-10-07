@@ -13,9 +13,28 @@ from rigging.utils.attribute import add_attribute
 
 
 class Foot(RigModule):
+    """IK/FK foot module with foot roll setup.
+
+    Every control is named after the module (eg. footBall_l_fk_ctrl, footHeel_l_ctrl), so several feet per
+    side (eg. footFront_l, footBack_l) don't collide.
+
+    Args:
+        name (str): Module name.
+        inputs (dict): 'foot_fk' drives the FK foot control, 'foot_ik' the IK foot control,
+            'foot_ik_driver_position' the IK side position of the IKFK blend.
+        matrices (dict): 'foot', 'foot_ik' and 'ball' matrices, optional 'heel' and 'tip' foot roll pivots
+            (positions used, default to heel_offset/tip_offset along the foot on the ground).
+        spaces (dict): Space names and drivers for the IK foot control.
+        parent (str): Module top group parent.
+        ikfk (str): IKFK blend attribute (eg. 'global_ctrl.l_leg').
+        heel_offset (float): Heel pivot offset along the foot, used without a 'heel' matrix.
+        tip_offset (float): Toe tip pivot offset along the foot, used without a 'tip' matrix.
+        aim_axis (str): Foot aim axis.
+        up_axis (str): Foot up axis.
+    """
     def __init__(self, 
                  name='foot_l', 
-                 inputs={'foot_fk' : 'foot_l_fk_srt', 
+                 inputs={'foot_fk' : 'lowerleg_l_fk_ctrl',
                          'foot_ik' : 'body_offset_ctrl',
                          'foot_ik_driver_position' : 'leg_03_l_ikfk_srt'}, 
                  matrices={'foot' : om.MMatrix(),
@@ -45,11 +64,39 @@ class Foot(RigModule):
                                    up_axis=up_axis,  
                                    **kwargs)
 
+    def guide_spec(self, **guide_options):
+        # the foot aims its aim_axis at the ball and its up_axis up, the IK control is world aligned at the ankle
+        return [{'key': 'foot', 'position': (10.0, 9.0, -2.0), 'aim': 'ball', 'up': '+y',
+                 'aim_axis': self.build_kwargs['aim_axis'], 'up_axis': self.build_kwargs['up_axis'], 'size': 3.0},
+                {'key': 'ball', 'position': (10.0, 2.0, 12.0), 'parent': 'foot', 'orient': 'parent', 'size': 2.0},
+                # foot roll pivots, on the ground (only their positions are used)
+                {'key': 'heel', 'position': (10.0, 0.0, -8.0), 'parent': 'foot', 'orient': 'world', 'size': 1.5},
+                {'key': 'tip', 'position': (10.0, 0.0, 19.0), 'parent': 'ball', 'orient': 'world', 'size': 1.5},
+                {'key': 'foot_ik', 'source': 'foot', 'orient': 'world'}]
 
+    def outputs(self):
+        return {'output': self.node_name(index=1, tags='ikfk'),
+                'ball output': self.node_name(index=2, tags='ikfk'),
+                'ankle': self.node_name(tags='ankle'),
+                'fk': self.node_name(tags='fk', suffix='ctrl'),
+                'ik': self.node_name(tags='ik', suffix='ctrl'),
+                'roll': self.node_name(tags='roll', suffix='ctrl', tags_first=True),
+                'bank': self.node_name(tags='bk1', suffix='ctrl', tags_first=True),
+                'heel': self.node_name(part=self.sub_part('heel'), suffix='ctrl'),
+                'tip': self.node_name(part=self.sub_part('tip'), suffix='ctrl'),
+                'ball fk': self.node_name(part=self.sub_part('ball'), tags='fk', suffix='ctrl'),
+                'ball ik': self.node_name(part=self.sub_part('ball'), tags='ik', suffix='ctrl')}
+
+    def _pivot_position(self, key):
+        """ Foot roll pivot position from the optional 'heel'/'tip' matrices, None uses the offsets. """
+        matrix = self.module_matrices.get(key)
+        return math.translation_from_matrix(matrix) if matrix is not None else None
+
+    def build(self, **kwargs):
+        # module ik/fk groups visibility follows the IKFK blend
         cmds.connectAttr(self.ikfk, '{}.ik'.format(self.top_group))
         cmds.connectAttr(self.ikfk + 'Reversed', '{}.fk'.format(self.top_group))
 
-    def build(self, **kwargs):
         # control color
         ctrl_color = [0.2, 0.2, 1.0]
         if self.side == 'r':
@@ -82,7 +129,7 @@ class Foot(RigModule):
         matrix_constraint(self.inputs['foot_fk'], foot_fk_ctrl.top, store=True)
         
         # FK ball control
-        ball_fk_ctrl = Control('ball_{}'.format(self.side), 
+        ball_fk_ctrl = Control(self.sub_name('ball'), 
                                ball_mtx,
                                parent=foot_fk_ctrl.bottom,
                                add_to_tags=['fk'],
@@ -104,7 +151,9 @@ class Foot(RigModule):
                             heel_offset=kwargs['heel_offset'], 
                             tip_offset=kwargs['tip_offset'], 
                             aim_axis=kwargs['aim_axis'], 
-                            up_axis=kwargs['up_axis'])
+                            up_axis=kwargs['up_axis'],
+                            heel_position=self._pivot_position('heel'),
+                            tip_position=self._pivot_position('tip'))
         
         matrix_constraint(self.inputs['foot_ik_driver_position'], footroll.foot.top, attr='t', store=True)
         
@@ -168,7 +217,7 @@ class Foot(RigModule):
         
         
         # Heel Control
-        heel_ctrl = Control('heel_{}'.format(self.side), 
+        heel_ctrl = Control(self.sub_name('heel'), 
                              math.get_matrix(footroll.heel.top),
                             parent=footroll.foot.top,
                             lock_r='',
@@ -189,7 +238,7 @@ class Foot(RigModule):
         cmds.parent(footroll.heel.top, heel_ctrl.bottom, a=True)
         
         # Tip Control
-        tip_ctrl = Control('tip_{}'.format(self.side), 
+        tip_ctrl = Control(self.sub_name('tip'), 
                             math.get_matrix(footroll.tip.top),
                             parent=footroll.heel.bottom,
                             lock_r='',
@@ -208,7 +257,7 @@ class Foot(RigModule):
         cmds.connectAttr('{}.translate'.format(tip_ctrl.pvt), '{}.scalePivot'.format(footroll.tip.ofs))
         
         # IK ball control
-        ball_ik_ctrl = Control('ball_{}'.format(self.side), 
+        ball_ik_ctrl = Control(self.sub_name('ball'), 
                                ball_ik_mtx,
                                parent=footroll.tip.bottom,
                                add_to_tags=['ik'],

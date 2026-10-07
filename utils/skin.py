@@ -1,9 +1,14 @@
+import logging
+
 import maya.cmds as cmds
 import maya.mel as mel
 import maya.api.OpenMaya as om
 
 from rigging.utils import api, data_io, common
 from rigging.utils.name import Name
+
+
+logger = logging.getLogger(__name__)
 
 
 def get_skincluster(dag_node):
@@ -114,14 +119,14 @@ def apply_weights(dag_node, weight_dict):
         for inf_id, inf_value in w_data.items():
             w_attr = '.weights[{}]'.format(inf_id)
             cmds.setAttr(wl_attr + w_attr, inf_value)
-    print('Imported {} skinCluster weights.'.format(dag_node))
+    logger.info('Imported %s skinCluster weights.', dag_node)
 
 
 def export_weights(dag_node, path):
     skin = get_skincluster(dag_node)
     weight_dict = get_weights_dict(skin)
     data_io.data_io(weight_dict, file_name=dag_node, file_path=path, force_export=True)
-    print('Exported {0} skin weights to: {1}/{0}.json'.format(dag_node, path))
+    logger.info('Exported %s skin weights to: %s/%s.json', dag_node, path, dag_node)
 
 
 def import_weights(dag_node, path):

@@ -1,6 +1,7 @@
 import maya.cmds as cmds
 import maya.api.OpenMaya as om
 
+from rigging.guides.guide import chain
 from rigging.modules.module import RigModule
 
 from rigging.parts.control import Control
@@ -11,6 +12,16 @@ from rigging.utils.connect import matrix_constraint
 
 
 class BipedSpine(RigModule):
+    """Biped spine module: body control, pelvis control and 3 controls FK spine.
+
+    Args:
+        name (str): Module name.
+        inputs (dict): 'spine' drives the body control.
+        matrices (dict): 'pelvis', 'spine_01', 'spine_02', 'spine_03' matrices.
+        parent (str): Module top group parent.
+        shape_up (str): Controls shape up axis.
+        shape_aim (str): Controls shape aim axis.
+    """
     def __init__(self, 
                  name='spine', 
                  inputs={'spine' : 'body_offset_ctrl'}, 
@@ -30,7 +41,23 @@ class BipedSpine(RigModule):
                                          shape_aim=shape_aim,  
                                          **kwargs)
     
-    def build(self):
+    def guide_spec(self, **guide_options):
+        # spine aims +y up the chain, +z faces forward, the end guide (chest top) gives spine_03 its aim
+        specs = chain(['pelvis', 'spine_01', 'spine_02', 'spine_03', 'spine_end'],
+                      [(0.0, 100.0, 0.0), (0.0, 108.0, -1.0), (0.0, 117.0, -2.0), (0.0, 128.0, -2.0), (0.0, 142.0, -3.0)],
+                      aim_axis='+y', up_axis='+z', up='+z', size=5.0)
+        specs[-1]['output'] = False
+        return specs
+
+    def outputs(self):
+        # rig-wide control names, other modules default inputs use them
+        return {'body': 'body_ctrl',
+                'pelvis': 'pelvis_ctrl',
+                'spine 01': 'spine_01_ctrl',
+                'spine 02': 'spine_02_ctrl',
+                'spine 03': 'spine_03_ctrl'}
+
+    def build(self, **kwargs):
         # Building controls
         
         # calculating body matrix

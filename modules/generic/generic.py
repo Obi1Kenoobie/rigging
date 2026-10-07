@@ -14,6 +14,15 @@ from rigging.utils.name import create_chain_names
 
 
 class Generic(RigModule):
+    """Generic single control module. Control options are passed through to Control.
+
+    Args:
+        name (str): Module name.
+        inputs (dict): 'input' drives the control.
+        spaces (dict): Space names and drivers for the control.
+        matrices (dict): 'matrix' control matrix.
+        parent (str): Module top group parent.
+    """
     def __init__(self, 
                  name='head', 
                  inputs={'input' : 'global_ctrl'},
@@ -61,6 +70,12 @@ class Generic(RigModule):
                                     rgb_color=rgb_color,
                                     pivot_ctrl=pivot_ctrl,
                                     **kwargs)
+
+    def guide_spec(self, **guide_options):
+        return [{'key': 'matrix', 'orient': 'free', 'size': 3.0}]
+
+    def outputs(self):
+        return {'control': self.node_name(suffix='ctrl')}
     
     def build(self, **kwargs):
         # Building controls
@@ -95,6 +110,17 @@ class Generic(RigModule):
 
 
 class GenericChain(RigModule):
+    """Generic FK chain module, one control per matrix. Control options are passed through to ControlChain.
+
+    Args:
+        name (str): Module name.
+        inputs (dict): 'input' drives the chain.
+        spaces (dict): Space names and drivers for the first control.
+        matrices (list[om.MMatrix]): Controls matrices ordered from root to tip.
+        parent (str): Module top group parent.
+    """
+    GUIDE_MATRICES = list
+
     def __init__(
                 self, 
                 name='chain', 
@@ -145,6 +171,23 @@ class GenericChain(RigModule):
                                     pivot_ctrl=pivot_ctrl,
                                     **kwargs
                                 )
+
+    def guide_spec(self, count=None, **guide_options):
+        """ Chain guides along +x, each aiming at the next one (the last one keeps its parent orientation).
+
+        Args:
+            count (int | None): Number of guides, defaults to the number of matrices (3 if none).
+        """
+        count = count or len(self.module_matrices) or 3
+        keys = ['{:02d}'.format(i) for i in range(count)]
+        return [{'key': key,
+                 'position': (i * 10.0, 0.0, 0.0),
+                 'parent': keys[i - 1] if i else None,
+                 'up': '+y',
+                 'size': 2.0} for i, key in enumerate(keys)]
+
+    def outputs(self):
+        return {'{:02d}'.format(i): self.node_name(index=i, suffix='ctrl') for i in range(1, self.guide_count() + 1)}
     
     def build(self, **kwargs):
         # Building controls at matrices
@@ -179,6 +222,27 @@ class GenericChain(RigModule):
 
 
 class GenericSpline(GenericChain):
+    """Generic FK chain driving a spline sampled into transforms.
+
+    The last matrix is used as the spline end driver, so N matrices produce N-1 controls.
+
+    Args:
+        name (str): Module name.
+        inputs (dict): 'input' drives the chain.
+        spaces (dict): Space names and drivers for the first control.
+        matrices (list[om.MMatrix]): Matrices ordered from root to tip.
+        samples (int): Number of transforms sampled along the spline.
+        sample_params (list[float] | None): Optional explicit sample parameters.
+        bezier (bool): If True builds a bezier curve.
+        use_tangents (bool): If True uses drivers tangents.
+        aim_axis (str): Samples aim axis.
+        up_axis (str): Samples up axis.
+        twist (bool): If True samples follow the drivers twist.
+        scale (bool): If True samples follow the drivers scale.
+        stretch (bool): If True the spline can stretch.
+        length_attr (bool): If True adds a length attribute to the controls.
+        parent (str): Module top group parent.
+    """
     def __init__(
                 self, 
                 name='chain', 
@@ -250,7 +314,26 @@ class GenericSpline(GenericChain):
                                     pivot_ctrl=False,
                                     **kwargs
                                 )
-        
+
+    def guide_spec(self, count=None, **guide_options):
+        # the guides include the spline end driver
+        return super(GenericSpline, self).guide_spec(count=count or len(self.matrices) or 4, **guide_options)
+
+    def outputs(self):
+        # the last guide is the spline end driver
+        outputs = {'{:02d}'.format(i): self.node_name(index=i, suffix='ctrl') for i in range(1, self.guide_count())}
+        outputs['end'] = self.node_name(index='end')
+        for i in range(1, self.samples + 1):
+            outputs['sample {:02d}'.format(i)] = self.node_name(index=i)
+        return outputs
+
+    def set_matrices(self, matrices):
+        # the last matrix is the spline end driver, not a control
+        self.matrices = matrices
+        self.module_matrices = matrices[:-1]
+
+    def build(self, **kwargs):
+        super(GenericSpline, self).build(**kwargs)
         self.build_spline_sampler()
         
     def build_spline_sampler(self):
@@ -261,7 +344,8 @@ class GenericSpline(GenericChain):
                     parent=self.ctrls.bottom,
                     last=True)
         
-        drivers = self.ctrls.ctrls
+        # copying the list so the end driver doesn't get added to the module controls
+        drivers = list(self.ctrls.ctrls)
         drivers.append(end_driver.obj)
         degree = 3
         if len(drivers) <= 3:

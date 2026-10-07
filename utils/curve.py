@@ -1,9 +1,14 @@
+import logging
+
 import maya.cmds as cmds
 import maya.api.OpenMaya as om
 
 from rigging.utils.name import Name
 from rigging.utils.api import get_mfn_nurbsCurve, mpoint_to_list
 from rigging.utils.math import lerp
+
+
+logger = logging.getLogger(__name__)
 
 
 def create_knot_vector(cv_num, degree, periodic=False):
@@ -18,7 +23,7 @@ def create_knot_vector(cv_num, degree, periodic=False):
         list[int]: list containing knots values.
     """
     if cv_num <= degree:
-        print("warning, number of CVs can't be less than degree + 1")
+        logger.warning("Number of CVs can't be less than degree + 1")
         return None
     knots_num = cv_num + degree - 1
     if periodic:
@@ -60,7 +65,9 @@ def create(name, points, degree=3, bezier=False, periodic=False, normalize=False
     knots = create_knot_vector(len(points), degree=degree, periodic=periodic)
     curve = cmds.curve(name=namer.name, degree=degree, knot=knots, point=points, periodic=periodic, bezier=bezier)
     if normalize:
-        curve = cmds.rebuildCurve(curve, ch=False, rpo=True, rt=0, end=1, kr=0, kcp=True, kep=True, kt=False ,d=3, tol=0.01)[0]
+        # keeping the cvs count (kcp) a curve can't be rebuilt above len(cvs) - 1 degree
+        rebuild_degree = min(3, len(points) - 1)
+        curve = cmds.rebuildCurve(curve, ch=False, rpo=True, rt=0, end=1, kr=0, kcp=True, kep=True, kt=False ,d=rebuild_degree, tol=0.01)[0]
     return curve
 
 

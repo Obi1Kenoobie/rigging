@@ -11,6 +11,14 @@ from rigging.utils.connect import matrix_constraint
 
 
 class Clavicle(RigModule):
+    """Clavicle module: single FK control.
+
+    Args:
+        name (str): Module name.
+        inputs (dict): 'clavicle' drives the clavicle control.
+        matrices (dict): 'clavicle' matrix.
+        parent (str): Module top group parent.
+    """
     def __init__(self, 
                  name='clavicle_l', 
                  inputs={'clavicle' : 'spine_03_ctrl'}, 
@@ -23,7 +31,15 @@ class Clavicle(RigModule):
                                        parent=parent, 
                                        **kwargs)
     
-    def build(self):
+    def guide_spec(self, **guide_options):
+        # clavicle aims (+x) at the helper end guide
+        return [{'key': 'clavicle', 'position': (3.0, 145.0, 0.0), 'up': '+y', 'size': 3.0},
+                {'key': 'clavicle_end', 'position': (15.0, 146.0, -3.0), 'parent': 'clavicle', 'output': False, 'size': 1.5}]
+
+    def outputs(self):
+        return {'control': self.node_name(suffix='ctrl')}
+
+    def build(self, **kwargs):
         # Building controls
         clavicle_ctrl = Control(self.name, 
                                 self.module_matrices['clavicle'],

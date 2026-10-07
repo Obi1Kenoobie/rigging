@@ -5,18 +5,31 @@ from rigging.utils.math import get_matrix
 from rigging.utils.common import get_parent, create_node
 
 
-conn_dict = {'type' : 'space',
-             'attributes' : [],
-             'nodes' :[]}
+def add_space(dag_node, space_drivers=[], space_names=[], attr_obj=None, split_channels=False, store=False, orient_only=False):
+    """Adds blended spaces to dag_node, one weight attribute per space on attr_obj.
 
-def add_space(dag_node, space_drivers=[], space_names=[], attr_obj=None, split_channels=False, store=False):
+    Args:
+        dag_node (str): Transform driven by the spaces (usually a control spc group).
+        space_drivers (list[str]): Nodes driving each space.
+        space_names (list[str]): Space names, used as attribute names.
+        attr_obj (str | None): Node holding the space attributes, defaults to dag_node.
+        split_channels (bool): If True translate and rotate get separate space attributes.
+        store (bool): If True stores the space data on dag_node for rebuilding.
+        orient_only (bool): If True spaces drive rotation only, translation keeps following the parent.
+            Takes precedence over split_channels.
+    """
     if not attr_obj:
         attr_obj = dag_node
-    
+
     space_drivers = list(space_drivers)
-    
+
     space_names = list(space_names)
-    conn_dict['attributes'] = [dag_node, space_drivers, space_names, attr_obj, split_channels, store]
+    if orient_only:
+        split_channels = False
+    # dictionary used to store space information, created per call so nodes don't accumulate across calls
+    conn_dict = {'type' : 'space',
+                 'attributes' : [dag_node, space_drivers, space_names, attr_obj, split_channels, store, orient_only],
+                 'nodes' : []}
     
     if not len(space_drivers) == len(space_names):
         return cmds.warning('You need to provide the same number of space drivers and space names')
@@ -42,7 +55,8 @@ def add_space(dag_node, space_drivers=[], space_names=[], attr_obj=None, split_c
         decomp_nodes.append(create_node('decomposeMatrix', dag_node, add_to_tags='space'))
 
         cmds.connectAttr(blends[0] + '.outputMatrix', decomp_nodes[0] + '.inputMatrix')
-        cmds.connectAttr(decomp_nodes[0] + '.outputTranslate', dag_node + '.translate')
+        if not orient_only:
+            cmds.connectAttr(decomp_nodes[0] + '.outputTranslate', dag_node + '.translate')
         cmds.connectAttr(decomp_nodes[0] + '.outputRotate', dag_node + '.rotate')
 
     conn_dict['nodes'].extend(decomp_nodes)
@@ -72,9 +86,12 @@ def add_space(dag_node, space_drivers=[], space_names=[], attr_obj=None, split_c
 def rebuild_space(conn_dict, isStorable=True):
     cmds.delete(conn_dict['nodes'])
 
-    add_space(conn_dict['attributes'][0], 
-              conn_dict['attributes'][1], 
-              conn_dict['attributes'][2], 
-              conn_dict['attributes'][3], 
-              conn_dict['attributes'][4], 
-              isStorable)
+    attrs = conn_dict['attributes']
+    add_space(attrs[0],
+              attrs[1],
+              attrs[2],
+              attrs[3],
+              attrs[4],
+              isStorable,
+              # orient_only was added later, older stored data doesn't have it
+              orient_only=attrs[6] if len(attrs) > 6 else False)

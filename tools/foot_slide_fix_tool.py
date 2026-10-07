@@ -269,16 +269,22 @@ class FootSlideFixUI(QtWidgets.QDialog):
         apply_slide_fix(threshold, smooth_amount)
 
 
+example_ui = None
+
+
 def run():
     global example_ui
-    try:
-        example_ui.close()
-        example_ui.deleteLater()
-    except:
-        pass
+    if example_ui is not None:
+        try:
+            example_ui.close()
+            example_ui.deleteLater()
+        except RuntimeError:
+            # Qt object already deleted (eg. window closed by the user)
+            pass
 
     example_ui = FootSlideFixUI()
     example_ui.show()
 
 
-run()
+if __name__ == '__main__':
+    run()

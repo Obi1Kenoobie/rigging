@@ -5,10 +5,10 @@ from rigging.utils.common import create_node
 
 
 def add_attribute(dag_node, attribute_name, attr_type='float', keyable=True, channel_box=True, lock=False, reverse=False, **kwargs):
-    try:
-        cmds.addAttr(dag_node, longName=attribute_name, attributeType=attr_type, **kwargs)
-    except:
+    if cmds.attributeQuery(attribute_name, node=dag_node, exists=True):
         cmds.warning('{} already an attribute of {}.'.format(attribute_name, dag_node))
+    else:
+        cmds.addAttr(dag_node, longName=attribute_name, attributeType=attr_type, **kwargs)
     cmds.setAttr('{}.{}'.format(dag_node, attribute_name), lock=lock, channelBox=channel_box)
     cmds.setAttr('{}.{}'.format(dag_node, attribute_name), channelBox=channel_box)
     cmds.setAttr('{}.{}'.format(dag_node, attribute_name), keyable=keyable)

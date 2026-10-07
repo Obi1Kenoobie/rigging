@@ -6,20 +6,20 @@ from rigging.utils.globals import NODES_SUFFIX, SIDE_SWITCH
 
 
 # region CONSTANTS
-namespace_RE = '(\S+:)?'
-side_RE = '(_[lr][fmb]*[\d]*)?'
+namespace_RE = r'(\S+:)?'
+side_RE = r'(_[lr][fmb]*[\d]*)?'
 part_RE = '([A-Za-z][A-Za-z]+[a-z]+[0-9]*)?'
 partindex_RE = '([A-Z]+)?'
-index_RE = '(_\d+(?=_|$)|_end(?=_|$))?'
+index_RE = r'(_\d+(?=_|$)|_end(?=_|$))?'
 tags_RE = '(_[a-z0-9]*[a-zA-z0-9]*[a-z0-9]_+)*'
 suffix_RE = '([_a-z]+[a-z])*'
 splitname_RE = re.compile(part_RE + partindex_RE + index_RE + side_RE + tags_RE + suffix_RE)
-shape_RE = re.compile('Shape\w*\Z')
-camelcase_RE = re.compile('\D+([A-Z][a-z]+)')
-unpad_RE = re.compile('[1-9]+0*|\D*', re.IGNORECASE)
+shape_RE = re.compile(r'Shape\w*\Z')
+camelcase_RE = re.compile(r'\D+([A-Z][a-z]+)')
+unpad_RE = re.compile(r'[1-9]+0*|\D*', re.IGNORECASE)
 
-componentindex_RE = re.compile('\d+')
-enddigit_RE = re.compile('\w+\D+')
+componentindex_RE = re.compile(r'\d+')
+enddigit_RE = re.compile(r'\w+\D+')
 
 NONUNIQUE_SUFFIX = 'nonunique'
 
@@ -756,11 +756,9 @@ def get_suffixlist(obj_list):
     """
     suffix_set = set()
     for obj in obj_list:
-        try:
-            sfx = obj.rsplit('_', 1)[1]
-            suffix_set.add(sfx)
-        except:
-            pass
+        # nodes without an underscore have no suffix
+        if '_' in obj:
+            suffix_set.add(obj.rsplit('_', 1)[1])
     for obj in suffix_set:
         print( obj )
 

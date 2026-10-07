@@ -1,4 +1,5 @@
 import maya.cmds as cmds
+import maya.api.OpenMaya as om
 
 from rigging.parts.base import Base
 from rigging.utils import math, attribute, connect, globals, common
@@ -6,7 +7,16 @@ from rigging.utils import math, attribute, connect, globals, common
 
 
 class FootRoll(object):
-    def __init__(self, name, ankle_matrix, ball_matrix, parent=None, heel_offset=-6.0, tip_offset=6.0, aim_axis='-y', up_axis='+z'):
+    def __init__(self, name, ankle_matrix, ball_matrix, parent=None, heel_offset=-6.0, tip_offset=6.0, aim_axis='-y', up_axis='+z',
+                 heel_position=None, tip_position=None):
+        """ Foot roll pivots chain (heel > tip > ball > ankle).
+
+        Args:
+            heel_position (om.MVector | list[float] | None): Heel pivot world position, defaults to heel_offset
+                along the foot (ankle to ball) projected on the ground.
+            tip_position (om.MVector | list[float] | None): Toe tip pivot world position, defaults to tip_offset
+                past the ball projected on the ground.
+        """
         self.parent = parent
         self.name = name
         self.foot = None
@@ -29,16 +39,22 @@ class FootRoll(object):
         foot_aim.normalize()
         tip_position_vec = ball_position_vec + foot_aim * tip_offset
         heel_position_vec =  ankle_position_vec + foot_aim * heel_offset
+        tip_position_vec.y = heel_position_vec.y = 0.0
+        # explicit pivot positions (eg. from guides) replace the offsets
+        if tip_position is not None:
+            tip_position_vec = om.MVector(tip_position)
+        if heel_position is not None:
+            heel_position_vec = om.MVector(heel_position)
 
         self.tip_mtx = math.vectors_to_matrix(row1=(self.ankle_mtx[0], self.ankle_mtx[1], self.ankle_mtx[2]), 
                                               row2=(self.ankle_mtx[4], self.ankle_mtx[5], self.ankle_mtx[6]), 
                                               row3=(self.ankle_mtx[8], self.ankle_mtx[9], self.ankle_mtx[10]),
-                                              row4=(tip_position_vec.x, 0, tip_position_vec.z))
+                                              row4=(tip_position_vec.x, tip_position_vec.y, tip_position_vec.z))
 
         self.heel_mtx = math.vectors_to_matrix(row1=(self.ankle_mtx[0], self.ankle_mtx[1], self.ankle_mtx[2]), 
                                                row2=(self.ankle_mtx[4], self.ankle_mtx[5], self.ankle_mtx[6]), 
                                                row3=(self.ankle_mtx[8], self.ankle_mtx[9], self.ankle_mtx[10]),
-                                               row4=(heel_position_vec.x, 0, heel_position_vec.z))
+                                               row4=(heel_position_vec.x, heel_position_vec.y, heel_position_vec.z))
 
         # calculating ankle up matrix
         ankle_up_position_vec = ball_position_vec + math.get_axis_vector(self.ankle_mtx, self.up_axis)

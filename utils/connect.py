@@ -6,11 +6,6 @@ from rigging.utils.name import Name
 from rigging.utils.attribute import set_attribute_dict
 
 
-# dictionary used to store connection information
-conn_dict = {'type' : None,
-             'attributes' : [],
-             'nodes' :[]}
-
 
 def connect(source, destination, attr='srt', axis='xyz', store=False):
     for at in attr:
@@ -27,9 +22,11 @@ def connect_visibility(source_attr, destination, store=False):
 
 
 def matrix_constraint(driver, driven, snap=False, attr='srt', store=False):
-    conn_dict['type'] = 'matrix_constraint'
-    conn_dict['attributes'] = [driver, driven, snap, attr, store]
-    
+    # dictionary used to store connection information
+    conn_dict = {'type' : 'matrix_constraint',
+                 'attributes' : [driver, driven, snap, attr, store],
+                 'nodes' : []}
+
     mult = common.create_node('multMatrix', driver, add_to_tags=['cnst'])
     decomp = common.create_node('decomposeMatrix', driver, add_to_tags=['cnst'])
     conn_dict['nodes'] = [mult, decomp]
@@ -53,9 +50,26 @@ def matrix_constraint(driver, driven, snap=False, attr='srt', store=False):
 
     cmds.connectAttr(mult + '.matrixSum', decomp + '.inputMatrix')
 
+    # rotation gets its own decompose when the driven is a joint, removing the jointOrient
+    # (joint local rotation = rotate * jointOrient) so the joint doesn't get it twice
+    rot_decomp = decomp
+    if 'r' in attr and cmds.objectType(driven, isType='joint'):
+        jo_mult = common.create_node('multMatrix', driver, add_to_tags=['jo', 'cnst'])
+        rot_decomp = common.create_node('decomposeMatrix', driver, add_to_tags=['jo', 'cnst'])
+        conn_dict['nodes'].extend([jo_mult, rot_decomp])
+
+        joint_orient = cmds.getAttr(driven + '.jointOrient')[0]
+        cmds.connectAttr(mult + '.matrixSum', jo_mult + '.matrixIn[0]')
+        cmds.setAttr(jo_mult + '.matrixIn[1]', math.create_matrix(rotation=joint_orient).inverse(), type='matrix')
+        cmds.connectAttr(jo_mult + '.matrixSum', rot_decomp + '.inputMatrix')
+
+    # decomposing rotation in the driven rotate order
+    cmds.connectAttr(driven + '.rotateOrder', rot_decomp + '.inputRotateOrder')
+
     for at in attr:
-        cmds.connectAttr(decomp + '.{}'.format(attrs[at]), driven + '.{}'.format(at))
-    
+        source = rot_decomp if at == 'r' else decomp
+        cmds.connectAttr(source + '.{}'.format(attrs[at]), driven + '.{}'.format(at))
+
     if store:
         set_attribute_dict(conn_dict['attributes'][0], 
                            '{}_{}_to_{}_{}_cnst'.format(conn_dict['type'], 
@@ -66,8 +80,12 @@ def matrix_constraint(driver, driven, snap=False, attr='srt', store=False):
 
 
 def aim_matrix_constraint(aim_obj, dag_node, up_obj=None, aim='+x', up='+y', skip_rotate='', use_up_obj=False, snap=True, store=False):
-    conn_dict['type'] = 'aim_matrix_constraint'
-    conn_dict['attributes'] = [dag_node, aim_obj, up_obj, aim, up, use_up_obj, snap, store]
+    # dictionary used to store connection information.
+    # attributes follow the function signature and the driver (aim_obj) comes first,
+    # as replace_temporary_inputs expects the dictionary on the driver and swaps attributes[0]
+    conn_dict = {'type' : 'aim_matrix_constraint',
+                 'attributes' : [aim_obj, dag_node, up_obj, aim, up, skip_rotate, use_up_obj, snap, store],
+                 'nodes' : []}
     aim_vec = AXIS_STR_TO_VEC[aim]
     up_vec = AXIS_STR_TO_VEC[up]
     aim_node = common.create_node('aimMatrix', aim_obj, add_to_tags=['aim', 'cnst'])
@@ -107,7 +125,11 @@ def aim_matrix_constraint(aim_obj, dag_node, up_obj=None, aim='+x', up='+y', ski
 
     cmds.connectAttr(mult + '.matrixSum', decomp + '.inputMatrix')
     if store:
-        set_attribute_dict(conn_dict['attributes'][0], '{}_cnst'.format(conn_dict['type']), conn_dict)
+        set_attribute_dict(conn_dict['attributes'][0],
+                           '{}_{}_to_{}_cnst'.format(conn_dict['type'],
+                                                     conn_dict['attributes'][0],
+                                                     conn_dict['attributes'][1]),
+                           conn_dict)
     
     return aim_node
 
@@ -138,9 +160,11 @@ def connect_decompose(driver_matrix, driven, attr='srt', axis='xyz', store=False
 
 def constraint(driver, driven, snap=False, skip_translate='', skip_rotate='', skip_scale='', aim_vector=[1.0, 0.0, 0.0], 
                up_vector=[0.0, 1.0, 0.0], world_up_object=None, world_up_type='', world_up_vector=[0.0, 1.0, 0.0], type='parentConstraint', store=False):
-    conn_dict['type'] = 'constraint'
-    conn_dict['attributes'] = [driver, driven, snap, skip_translate, skip_rotate, skip_scale, aim_vector, 
-                               up_vector, world_up_object, world_up_type, world_up_vector, type, store]
+    # dictionary used to store connection information
+    conn_dict = {'type' : 'constraint',
+                 'attributes' : [driver, driven, snap, skip_translate, skip_rotate, skip_scale, aim_vector,
+                                 up_vector, world_up_object, world_up_type, world_up_vector, type, store],
+                 'nodes' : []}
     name = Name(driven, add_to_suffix=NODES_SUFFIX[type]).name
     constraint_node = None
     if type == 'parentConstraint':
@@ -222,14 +246,19 @@ def rebuild_connection(conn_dict, isStorable=True):
                                  isStorable)
 
     if conn_dict['type'] == 'aim_matrix_constraint':
-       return  aim_matrix_constraint(conn_dict['attributes'][0], 
-                                     conn_dict['attributes'][1], 
-                                     conn_dict['attributes'][2], 
-                                     conn_dict['attributes'][3], 
-                                     conn_dict['attributes'][4], 
-                                     conn_dict['attributes'][5], 
-                                     conn_dict['attributes'][6], 
-                                     isStorable)
+        attrs = conn_dict['attributes']
+        if len(attrs) == 8:
+            # legacy layout: [dag_node, aim_obj, up_obj, aim, up, use_up_obj, snap, store] (no skip_rotate)
+            attrs = [attrs[1], attrs[0], attrs[2], attrs[3], attrs[4], '', attrs[5], attrs[6], attrs[7]]
+        return aim_matrix_constraint(attrs[0],
+                                     attrs[1],
+                                     up_obj=attrs[2],
+                                     aim=attrs[3],
+                                     up=attrs[4],
+                                     skip_rotate=attrs[5],
+                                     use_up_obj=attrs[6],
+                                     snap=attrs[7],
+                                     store=isStorable)
     if conn_dict['type'] == 'constraint':
         return constraint(conn_dict['attributes'][0], 
                           conn_dict['attributes'][1], 
