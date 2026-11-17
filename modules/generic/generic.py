@@ -1,6 +1,7 @@
 import maya.cmds as cmds
 import maya.api.OpenMaya as om
 
+from rigging.guides.guide import sample_specs
 from rigging.modules.module import RigModule
 
 from rigging.parts.control import Control, ControlChain
@@ -315,9 +316,20 @@ class GenericSpline(GenericChain):
                                     **kwargs
                                 )
 
-    def guide_spec(self, count=None, **guide_options):
-        # the guides include the spline end driver
-        return super(GenericSpline, self).guide_spec(count=count or len(self.matrices) or 4, **guide_options)
+    SAMPLE_OUTPUT = 'sample {:02d}'
+
+    def guide_spec(self, count=None, sample_guides=False, **guide_options):
+        """ Chain guides, the last one is the spline end driver.
+
+        Args:
+            count (int | None): Number of guides, defaults to the number of matrices (4 if none).
+            sample_guides (bool): Adds a guide per sample, each sample starts at the closest spline point to
+                its guide (eg. snapped on the joint it drives), sample_params is then ignored.
+        """
+        specs = super(GenericSpline, self).guide_spec(count=count or len(self.matrices) or 4, **guide_options)
+        if sample_guides:
+            specs.extend(sample_specs(self.samples, [spec['key'] for spec in specs]))
+        return specs
 
     def outputs(self):
         # the last guide is the spline end driver
@@ -359,6 +371,7 @@ class GenericSpline(GenericChain):
                         driven=driven,
                         attr_objs=drivers,
                         sample_params=self.sample_params,
+                        sample_positions=self.sample_positions,
                         degree=degree,
                         bezier=self.bezier,
                         use_tangents=self.use_tangents,

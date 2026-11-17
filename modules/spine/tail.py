@@ -1,7 +1,7 @@
 import maya.cmds as cmds
 import maya.api.OpenMaya as om
 
-from rigging.guides.guide import chain
+from rigging.guides.guide import chain, sample_specs
 from rigging.modules.module import RigModule
 
 from rigging.parts.control import Control, ControlChain
@@ -146,6 +146,7 @@ class Tail(RigModule):
         self.bones_spline = SplineSampler(self.name,
                                           drivers=self.ik_ctrls,
                                           driven=self.bones_samples,
+                                          sample_positions=self.sample_positions,
                                           attr_objs=self.ik_ctrls,
                                           degree=degree,
                                           bezier=False,
@@ -166,15 +167,20 @@ class Tail(RigModule):
         cmds.setAttr(f'{self.bones_spline.curve}.v', False)
         cmds.parent(self.bones_spline.curve, self.hierarchy['ik'])
 
-    def guide_spec(self, count=6, **guide_options):
+    def guide_spec(self, count=6, sample_guides=False, **guide_options):
         """ Tail guides from root to tip (the last one is the end node).
 
         Args:
             count (int): Number of guides.
+            sample_guides (bool): Adds a guide per bone sample (IK layer), each bone starts at the closest
+                spline point to its guide (eg. snapped on the joint it drives).
         """
         keys = ['{:02d}'.format(i) for i in range(count)]
-        return chain(keys, [(0.0, 100.0, -55.0 - i * 12.0) for i in range(count)],
-                     aim_axis=self.aim_axis, up_axis=self.up_axis, up='+y', size=3.0)
+        specs = chain(keys, [(0.0, 100.0, -55.0 - i * 12.0) for i in range(count)],
+                      aim_axis=self.aim_axis, up_axis=self.up_axis, up='+y', size=3.0)
+        if sample_guides and self.ik_layer:
+            specs.extend(sample_specs(self.bones_number, keys))
+        return specs
 
     def outputs(self):
         # N guides: N-1 FK controls and the end node

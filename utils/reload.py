@@ -42,6 +42,7 @@ def reload_order(package='rigging'):
     visited = set()
 
     def visit(name):
+        """Appends name to order after visiting the package modules it imports (depth first)."""
         if name in visited:
             return
         # marked before its imports, so import cycles stop here

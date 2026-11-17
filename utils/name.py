@@ -71,9 +71,15 @@ class RigNameError(Exception):
     """ Mill's Rig-Error """
 
     def __init__(self, value):
+        """Stores the error value.
+
+        Args:
+            value: Error message or value reported by the exception.
+        """
         self.value = value
 
     def __str__(self):
+        """Returns the repr of the stored error value."""
         return repr(self.value)
 
 
@@ -98,6 +104,7 @@ class Name(object):
     def __init__(self, name=None, namespace=None, side=None, part=None, partindex=None,
                  index=None, tags=None, suffix=None, add_to_tags=None, add_to_suffix=None,
                  pad=2, unique=False):
+        """Initializes the name elements from the given name and overrides (see class docstring for Args)."""
 
         # globals
         self._syntax_list = SYNTAX_LIST
@@ -146,10 +153,12 @@ class Name(object):
     # region PROPERTIES
     @property
     def name(self):
+        """str: The full name built from the current elements."""
         return self.create_name()
 
     @property
     def shape_suffix(self):
+        """str | None: Shape suffix (eg. 'Shape', 'Shape1') split from the input name or found in the name."""
         if self._shape_suffix is None:
             shp_suffix = shape_RE.findall(self._name)
             if shp_suffix:
@@ -159,10 +168,12 @@ class Name(object):
 
     @property
     def namespace(self):
+        """str | None: Namespace including the trailing ':'."""
         return self._namespace
 
     @namespace.setter
     def namespace(self, namespace):
+        """Set namespace-property, adding a trailing ':' (None or ':' clears it)."""
         if namespace is None or namespace == ':':
             self._namespace = None
             return
@@ -173,6 +184,7 @@ class Name(object):
 
     @property
     def side(self):
+        """str | None: Side element of the name."""
         return self._side
 
     @side.setter
@@ -186,6 +198,7 @@ class Name(object):
 
     @property
     def part(self):
+        """str | None: Part element (main element) of the name."""
         # warning if <part> is capitalized
         return self._part
 
@@ -209,6 +222,7 @@ class Name(object):
 
     @property
     def partindex(self):
+        """str | None: Alpha partindex of the name."""
         return self._partindex
 
     @partindex.setter
@@ -218,6 +232,7 @@ class Name(object):
 
     @property
     def index(self):
+        """str | None: Index element of the name."""
         return self._index
 
     @index.setter
@@ -228,6 +243,7 @@ class Name(object):
 
     @property
     def tags(self):
+        """str: Tags joined into a single string."""
         return list_to_string(self._tags)
 
     @tags.setter
@@ -237,6 +253,7 @@ class Name(object):
 
     @property
     def suffix(self):
+        """str: Suffix of the name; sets and returns 'tmp' if empty."""
         suffix = self._suffix
         if suffix in [None, '', []]:
             self._suffix = 'tmp'
@@ -255,6 +272,7 @@ class Name(object):
 
     @property
     def elem_dict(self):
+        """dict: Name elements keyed by syntax element name, only for elements that are set."""
         elem_dict = {}
         if self._namespace:
             elem_dict['namespace'] = self.namespace
@@ -600,6 +618,12 @@ class Name(object):
         return value
 
     def _set_values(self, key, value):
+        """Sets a single name element through its property setter (spellchecked first if it has a style).
+
+        Args:
+            key (str): Element name, eg. 'side', 'part', 'index', 'tags', 'suffix'.
+            value: New value for the element.
+        """
         # read out the keyword arguments and assign them through the property-filter
         if key in SYNTAX_STYLE_DICT:
             value = self._spellcheck(elem=key, value=value)
@@ -640,6 +664,14 @@ class Name(object):
         self._name = '_'.join([s for s in name.split('_') if not s.startswith(NONUNIQUE_SUFFIX)])
 
     def _check_input(self, value):
+        """Converts empty inputs ('' or []) to None.
+
+        Args:
+            value: Input value to check.
+
+        Returns:
+            The value, or None if it was empty.
+        """
         # filter out results that could be problematic to deal with and replace them
         if value in ['', []]:
             return None
@@ -1101,11 +1133,29 @@ def create_chain_names(count, startindex=1, last_is_end=False, force_index=True,
 
 
 def get_parent(dag_node, **kwargs):
+    """Returns the first parent of dag_node.
+
+    Args:
+        dag_node (str): Node to query.
+        **kwargs: Extra flags passed to cmds.listRelatives.
+
+    Returns:
+        str | None: Parent node, or None if there is none.
+    """
     parent = cmds.listRelatives(dag_node, parent=True, **kwargs)
     if parent:
         return parent[0]
         
 
 def get_shapes(dag_node, **kwargs):
+    """Returns the shapes of dag_node.
+
+    Args:
+        dag_node (str): Node to query.
+        **kwargs: Extra flags passed to cmds.listRelatives.
+
+    Returns:
+        list[str] | None: Shape nodes, or None if there are none.
+    """
     return cmds.listRelatives(dag_node, shapes=True, **kwargs)
 # endregion

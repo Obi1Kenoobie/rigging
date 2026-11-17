@@ -39,6 +39,14 @@ def get_influences(skin):
 
 
 def get_weights_dict(skin):
+    """Returns the influences and the stored (non-zero) weights of a skinCluster.
+
+    Args:
+        skin (str): skinCluster node.
+
+    Returns:
+        dict: 'joints' (influences) and 'weights' ({vertex id: {influence list index: weight}}).
+    """
     # get the MFnSkinCluster
     skinFn = api.get_mfn_skinCluster(skin)
 
@@ -93,6 +101,14 @@ def get_weights_dict(skin):
 
 
 def apply_weights(dag_node, weight_dict):
+    """Binds dag_node to the stored influences with a new skinCluster (suffix 'skcl') and sets the stored weights.
+
+    Existing weights are pruned before the stored weights are set.
+
+    Args:
+        dag_node (str): Geometry to skin.
+        weight_dict (dict): Weights data as returned by get_weights_dict.
+    """
     namer = Name(dag_node)
     skin_name = namer.replace(suffix='skcl')
     shape = common.get_shape(dag_node)
@@ -101,8 +117,9 @@ def apply_weights(dag_node, weight_dict):
 
     skin = cmds.skinCluster(influences, dag_node, name=skin_name, toSelectedBones=True)[0]
 
+    # unlocked influences, locked ones would keep their weights
     for inf in influences:
-        cmds.setAttr('{}.liw'.format(inf))
+        cmds.setAttr('{}.liw'.format(inf), False)
 
     # normalize needs turned off for the prune to work
     skin_norm = cmds.getAttr('{}.normalizeWeights'.format(skin))
@@ -123,6 +140,12 @@ def apply_weights(dag_node, weight_dict):
 
 
 def export_weights(dag_node, path):
+    """Exports the skin weights of dag_node to a json file named after dag_node.
+
+    Args:
+        dag_node (str): Skinned geometry.
+        path (str): Export folder.
+    """
     skin = get_skincluster(dag_node)
     weight_dict = get_weights_dict(skin)
     data_io.data_io(weight_dict, file_name=dag_node, file_path=path, force_export=True)
@@ -130,6 +153,12 @@ def export_weights(dag_node, path):
 
 
 def import_weights(dag_node, path):
+    """Imports the skin weights json file named after dag_node and skins dag_node with them (see apply_weights).
+
+    Args:
+        dag_node (str): Geometry to skin.
+        path (str): Folder of the weights file.
+    """
     weights_dict = data_io.data_io(mode='import', file_name=dag_node, file_path=path)
 
     apply_weights(dag_node, weights_dict)

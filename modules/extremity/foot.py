@@ -10,10 +10,63 @@ from rigging.parts.footroll import FootRoll
 from rigging.utils import math
 from rigging.utils.connect import matrix_constraint, connect, constraint
 from rigging.utils.attribute import add_attribute
+from rigging.utils.common import create_node
+
+
+# foot guide up axis (world up), the roll pivots rotate around the remaining axis (z)
+FOOT_UP_AXIS = '+x'
+# IK foot control rotation per side (the right control also gets a -1 y scale, see build())
+FOOT_IK_ROTATION = {'l': [-90.0, 0.0, 0.0], 'r': [90.0, 0.0, 180.0]}
+
+
+def pivot_control(module, sub, pivot, parent):
+    """ Foot roll pivot control (eg. heel, tip) oriented like the IK foot control (behavior mirrored on the right
+    side), the foot roll pivot is reparented under it and keeps its own orientation. Shared by the Foot and
+    Hoof modules.
+
+    The pivot control translate (control space) drives the foot roll pivot rotate/scale pivots, converted
+    to the foot roll pivot space.
+
+    Args:
+        module (RigModule): Module the control is named after (see RigModule.sub_name()).
+        sub (str): Sub part name ('heel', 'tip').
+        pivot (Base): Foot roll pivot (footroll.heel, footroll.tip).
+        parent (str): Control parent.
+
+    Returns:
+        Control: Pivot control.
+    """
+    matrix = math.create_matrix(translation=math.translation_from_matrix(math.get_matrix(pivot.top)),
+                                rotation=FOOT_IK_ROTATION['r' if module.side == 'r' else 'l'])
+    ctrl = Control(module.sub_name(sub),
+                   matrix,
+                   parent=parent,
+                   lock_r='',
+                   lock_t='xyz',
+                   lock_s='xyz',
+                   shape_type='joint',
+                   size=3.0,
+                   line_width=1.0,
+                   pivot_ctrl=True,
+                   mirror_axis='y' if module.side == 'r' else None)
+
+    cmds.parent(pivot.top, ctrl.bottom, absolute=True)
+
+    # control space position -> foot roll pivot space (the pivot top doesn't move under the control)
+    pivot_space = create_node('vectorProduct', module.sub_name(sub), add_to_tags='pvt')
+    cmds.setAttr(pivot_space + '.operation', 4)
+    local = om.MMatrix(cmds.xform(pivot.top, query=True, matrix=True, objectSpace=True))
+    cmds.setAttr(pivot_space + '.matrix', list(local.inverse()), type='matrix')
+    cmds.connectAttr(ctrl.pvt + '.translate', pivot_space + '.input1')
+    cmds.connectAttr(pivot_space + '.output', pivot.ofs + '.rotatePivot')
+    cmds.connectAttr(pivot_space + '.output', pivot.ofs + '.scalePivot')
+    return ctrl
 
 
 class Foot(RigModule):
     """IK/FK foot module with foot roll setup.
+
+    The default inputs follow the Limb 'leg' preset (leg_l: FK foot driver and foot roll chain end).
 
     Every control is named after the module (eg. footBall_l_fk_ctrl, footHeel_l_ctrl), so several feet per
     side (eg. footFront_l, footBack_l) don't collide.
@@ -29,14 +82,14 @@ class Foot(RigModule):
         ikfk (str): IKFK blend attribute (eg. 'global_ctrl.l_leg').
         heel_offset (float): Heel pivot offset along the foot, used without a 'heel' matrix.
         tip_offset (float): Toe tip pivot offset along the foot, used without a 'tip' matrix.
-        aim_axis (str): Foot aim axis.
-        up_axis (str): Foot up axis.
+        aim_axis (str): Foot aim axis (toward the ball).
+        up_axis (str): Foot roll ankle up vector axis (the foot side axis, z with the guides).
     """
     def __init__(self, 
                  name='foot_l', 
-                 inputs={'foot_fk' : 'lowerleg_l_fk_ctrl',
-                         'foot_ik' : 'body_offset_ctrl',
-                         'foot_ik_driver_position' : 'leg_03_l_ikfk_srt'}, 
+                 inputs={'foot_fk' : 'foot_l_fk_srt',
+                         'foot_ik' : 'main_space',
+                         'foot_ik_driver_position' : 'leg_03_l_ik_footroll_jnt'},
                  matrices={'foot' : om.MMatrix(),
                            'foot_ik':om.MMatrix(),
                            'ball' : om.MMatrix()},
@@ -65,9 +118,10 @@ class Foot(RigModule):
                                    **kwargs)
 
     def guide_spec(self, **guide_options):
-        # the foot aims its aim_axis at the ball and its up_axis up, the IK control is world aligned at the ankle
+        # the foot aims its aim_axis at the ball with +x up, so its z axis points sideways: the foot roll pivots
+        # rotate around z. The IK control orientation is set in set_matrices()
         return [{'key': 'foot', 'position': (10.0, 9.0, -2.0), 'aim': 'ball', 'up': '+y',
-                 'aim_axis': self.build_kwargs['aim_axis'], 'up_axis': self.build_kwargs['up_axis'], 'size': 3.0},
+                 'aim_axis': self.build_kwargs['aim_axis'], 'up_axis': FOOT_UP_AXIS, 'size': 3.0},
                 {'key': 'ball', 'position': (10.0, 2.0, 12.0), 'parent': 'foot', 'orient': 'parent', 'size': 2.0},
                 # foot roll pivots, on the ground (only their positions are used)
                 {'key': 'heel', 'position': (10.0, 0.0, -8.0), 'parent': 'foot', 'orient': 'world', 'size': 1.5},
@@ -87,10 +141,23 @@ class Foot(RigModule):
                 'ball fk': self.node_name(part=self.sub_part('ball'), tags='fk', suffix='ctrl'),
                 'ball ik': self.node_name(part=self.sub_part('ball'), tags='ik', suffix='ctrl')}
 
+    def set_matrices(self, matrices):
+        # IK control: world aligned (+z up, +y back) at the ankle, behavior mirrored on the right side
+        matrices = dict(matrices)
+        if 'foot_ik' in matrices:
+            rotation = FOOT_IK_ROTATION['r' if self.side == 'r' else 'l']
+            matrices['foot_ik'] = math.create_matrix(translation=math.translation_from_matrix(matrices['foot_ik']),
+                                                     rotation=rotation)
+        self.module_matrices = matrices
+
     def _pivot_position(self, key):
         """ Foot roll pivot position from the optional 'heel'/'tip' matrices, None uses the offsets. """
         matrix = self.module_matrices.get(key)
         return math.translation_from_matrix(matrix) if matrix is not None else None
+
+    def _pivot_control(self, sub, pivot, parent):
+        """ Foot roll pivot control (heel, tip), see pivot_control(). """
+        return pivot_control(self, sub, pivot, parent)
 
     def build(self, **kwargs):
         # module ik/fk groups visibility follows the IKFK blend
@@ -168,11 +235,8 @@ class Foot(RigModule):
                                size=10.0, 
                                line_width=3.0,
                                space_names=self.spaces.keys(),
-                               space_drivers=self.spaces.values())
-        
-        # mirroring fix cus Maya doesn't like scaling the way I tell it to
-        if self.side == 'r':
-            cmds.setAttr('{}.scaleY'.format(foot_ik_ctrl.top), -1.0)
+                               space_drivers=self.spaces.values(),
+                               mirror_axis='y' if self.side == 'r' else None)
         
         matrix_constraint(foot_ik_ctrl.ctrl, footroll.foot.top, attr='rs')
         
@@ -185,7 +249,8 @@ class Foot(RigModule):
                                 parent=footroll.ankle.bottom,
                                 add_to_tags=['roll'],
                                 syntax_list=syntax_list,
-                                lock_r='',
+                                # rotate z drives the roll
+                                lock_r='xy',
                                 lock_t='xyz',
                                 lock_s='xyz',
                                 shape_type='joint',
@@ -216,45 +281,9 @@ class Foot(RigModule):
                                line_width=2.0)
         
         
-        # Heel Control
-        heel_ctrl = Control(self.sub_name('heel'), 
-                             math.get_matrix(footroll.heel.top),
-                            parent=footroll.foot.top,
-                            lock_r='',
-                            lock_t='xyz',
-                            lock_s='xyz',
-                            shape_type='joint',
-                            shape_up='+x', 
-                            shape_aim='+z', 
-                            size=3.0,
-                            line_width=1.0,
-                            pivot_ctrl=True)
-        
-        # connecting heel pivot control to footroll ofs pivot 
-        cmds.connectAttr('{}.translate'.format(heel_ctrl.pvt), '{}.rotatePivot'.format(footroll.heel.ofs))
-        cmds.connectAttr('{}.translate'.format(heel_ctrl.pvt), '{}.scalePivot'.format(footroll.heel.ofs))
-        
-        # reparenting footroll heel zero under heel control
-        cmds.parent(footroll.heel.top, heel_ctrl.bottom, a=True)
-        
-        # Tip Control
-        tip_ctrl = Control(self.sub_name('tip'), 
-                            math.get_matrix(footroll.tip.top),
-                            parent=footroll.heel.bottom,
-                            lock_r='',
-                            lock_t='xyz',
-                            lock_s='xyz',
-                            shape_type='joint',
-                            size=3.0, 
-                            line_width=1.0,
-                            pivot_ctrl=True)
-        
-        # reparenting footroll tip zero under tip control
-        cmds.parent(footroll.tip.top, tip_ctrl.bottom, a=True)
-        
-        # connecting tip pivot control to footroll ofs pivot 
-        cmds.connectAttr('{}.translate'.format(tip_ctrl.pvt), '{}.rotatePivot'.format(footroll.tip.ofs))
-        cmds.connectAttr('{}.translate'.format(tip_ctrl.pvt), '{}.scalePivot'.format(footroll.tip.ofs))
+        # Heel and tip controls, oriented like the IK foot control
+        heel_ctrl = self._pivot_control('heel', footroll.heel, footroll.foot.top)
+        tip_ctrl = self._pivot_control('tip', footroll.tip, footroll.heel.bottom)
         
         # IK ball control
         ball_ik_ctrl = Control(self.sub_name('ball'), 

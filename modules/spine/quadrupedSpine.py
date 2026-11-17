@@ -1,7 +1,7 @@
 import maya.cmds as cmds
 import maya.api.OpenMaya as om
 
-from rigging.guides.guide import chain
+from rigging.guides.guide import chain, sample_specs
 from rigging.modules.module import RigModule
 
 from rigging.parts.control import Control
@@ -93,6 +93,7 @@ class QuadrupedSpine(RigModule):
         bones_spline = SplineSampler(self.name,
                                      drivers=[self.pelvis_ctrl.ctrl, self.spine_ctrl.ctrl, self.chest_ctrl.ctrl, self.spine_end.obj],
                                      driven = self.bones_samples,
+                                     sample_positions=self.sample_positions,
                                      attr_objs=[self.pelvis_ctrl.ctrl, self.spine_ctrl.ctrl, self.chest_ctrl.ctrl],
                                      degree=3,
                                      bezier=False,
@@ -113,13 +114,21 @@ class QuadrupedSpine(RigModule):
         cmds.setAttr(f'{bones_spline.curve}.v', False)
         cmds.parent(bones_spline.curve, self.hierarchy['ik'])
     
-    def guide_spec(self, **guide_options):
+    def guide_spec(self, sample_guides=False, **guide_options):
+        """ Pelvis, chest and spine end guides, the hips.
+
+        Args:
+            sample_guides (bool): Adds a guide per bone sample, each bone starts at the closest spline point
+                to its guide (eg. snapped on the joint it drives).
+        """
         # spine aims +z along the back, +y up, the right hip is the behavior mirrored left hip
         specs = chain(['pelvis', 'chest', 'spine_end'], [(0.0, 100.0, -45.0), (0.0, 102.0, 25.0), (0.0, 104.0, 45.0)],
                       aim_axis='+z', up_axis='+y', up='+y', size=5.0)
         specs[0]['aim'] = 'chest'
         specs.append({'key': 'hip_l', 'position': (10.0, 95.0, -50.0), 'parent': 'pelvis', 'orient': 'parent', 'size': 3.0})
         specs.append({'key': 'hip_r', 'mirror': 'hip_l'})
+        if sample_guides:
+            specs.extend(sample_specs(self.bones_number, ['pelvis', 'chest', 'spine_end']))
         return specs
 
     def outputs(self):

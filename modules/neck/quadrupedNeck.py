@@ -1,14 +1,15 @@
 import maya.cmds as cmds
 import maya.api.OpenMaya as om
 
+from rigging.guides.guide import sample_specs
 from rigging.modules.module import RigModule
 
 from rigging.parts.control import Control
 from rigging.parts.base import Base
-from rigging.parts.spline import SplineSampler
+from rigging.parts.spline import SplineSampler, closest_fractions
 
 from rigging.utils.common import create_node
-from rigging.utils.attribute import add_proxy_attribute
+from rigging.utils.attribute import add_proxy_attribute, move_attributes
 from rigging.utils.connect import matrix_constraint, aim_matrix_constraint
 from rigging.utils.globals import AXIS_NORM, AXIS_NEG, AXIS_STR_TO_VEC
 from rigging.utils.name import create_chain_names
@@ -40,6 +41,10 @@ class QuadrupedNeck(RigModule):
     other end of the neck as the neck stretches.
         neck_controls (int): Number of middle neck controls driven along the base/end spline, they all
             shape the bones spline.
+        ik_attr_obj (str | None): Node getting the neck attributes (eg. head_ctrl): the bones spline stretch,
+            compress, spline scale and spline offset ('neck_stretch'...) and the tangents 'autoAim' and
+            'aimEaseIn'. They're moved to it once every module is built (see attribute.move_attributes()), the
+            neck controls ones are hidden. None keeps them on the neck controls.
     """
     def __init__(self, 
                  name='neck', 
@@ -55,8 +60,10 @@ class QuadrupedNeck(RigModule):
                  bones_number=5,
                  tangents_offset = 1.0,
                  neck_controls=1,
+                 ik_attr_obj=None,
                  **kwargs):
-        
+
+        self.ik_attr_obj = ik_attr_obj
         self.neck_base_ctrl = None
         self.neck_base_tangent_ctrl = None
         # first middle control (kept for single control setups) and all the middle controls
@@ -106,14 +113,8 @@ class QuadrupedNeck(RigModule):
         keys = self._mid_keys()
         if not all(key in self.module_matrices for key in keys):
             return None
-        curve_fn = om.MFnNurbsCurve(om.MSelectionList().add(curve_shape).getDagPath(0))
-        length = curve_fn.length()
-        params = []
-        for key in keys:
-            point = om.MPoint(math.translation_from_matrix(self.module_matrices[key]))
-            _, param = curve_fn.closestPoint(point, space=om.MSpace.kWorld)
-            params.append(min(max(curve_fn.findLengthFromParam(param) / length, 0.0001), 0.9999))
-        return sorted(params)
+        return sorted(closest_fractions(curve_shape, [math.translation_from_matrix(self.module_matrices[key])
+                                                       for key in keys]))
 
     def _drive_neck_ctrl(self):
         # build spline
@@ -162,6 +163,7 @@ class QuadrupedNeck(RigModule):
                                             self.neck_end_tangent_ctrl.ctrl,
                                             self.neck_end.obj],
                                          driven = self.bones_samples,
+                                         sample_positions=self.sample_positions,
                                          attr_objs=[self.neck_base_ctrl.ctrl] + [ctrl.ctrl for ctrl in self.neck_ctrls],
                                          degree=3,
                                          bezier=False,
@@ -334,7 +336,13 @@ class QuadrupedNeck(RigModule):
     # default S shaped neck: base, handle forward out of the chest, handle back from the head, end
     GUIDE_POINTS = [(0.0, 104.0, 45.0), (0.0, 104.3, 69.7), (0.0, 130.6, 54.7), (0.0, 129.7, 84.3)]
 
-    def guide_spec(self, **guide_options):
+    def guide_spec(self, sample_guides=False, **guide_options):
+        """ Neck spline bezier points (base, tangents, end) and the middle controls guides.
+
+        Args:
+            sample_guides (bool): Adds a guide per bone sample, each bone starts at the closest spline point
+                to its guide (eg. snapped on the joint it drives).
+        """
         # the four guides are the neck spline bezier points, base and end aim +z along the spline tangent, +y up.
         # middle controls guides only place the controls along the spline
         base, base_tangent, end_tangent, end = [om.MVector(point) for point in self.GUIDE_POINTS]
@@ -351,6 +359,8 @@ class QuadrupedNeck(RigModule):
                         end_tangent * 3 * (1 - t) * t ** 2 + end * t ** 3)
             specs.append({'key': key, 'position': tuple(position), 'parent': 'neck_base', 'orient': 'parent',
                           'line': False, 'size': 3.0})
+        if sample_guides:
+            specs.extend(sample_specs(self.bones_number, ['neck_base'] + self._mid_keys() + ['neck_end']))
         return specs
 
     def guide_curves(self, **guide_options):
@@ -447,3 +457,23 @@ class QuadrupedNeck(RigModule):
         
         # create tangents auto aim setup
         self._create_tangents_aim_setup()
+
+    def ik_attributes(self):
+        """ list[str]: Neck animation attributes, held by the neck base control (proxies on the other neck
+        controls): bones spline stretch, compress, spline scale and spline offset, tangents auto aim. """
+        prefix = self.bones_spline.namer.name
+        return ['{}_{}'.format(prefix, attr) for attr in ('stretch', 'compress', 'spline_scale', 'spline_offset')] + \
+               ['autoAim', 'aimEaseIn']
+
+    def finalize(self):
+        # neck attributes on another control (eg. head_ctrl, built before or after the neck), their proxies on the
+        # other neck controls are hidden too (the attributes they point to are driven)
+        if not self.ik_attr_obj:
+            return
+        moved = move_attributes(self.neck_base_ctrl.ctrl, self.ik_attr_obj, self.ik_attributes())
+        proxy_holders = [ctrl.ctrl for ctrl in self.neck_ctrls] + [self.neck_base_tangent_ctrl.ctrl,
+                                                                   self.neck_end_tangent_ctrl.ctrl, self.neck_end.obj]
+        for node in proxy_holders:
+            for attr in moved:
+                if cmds.attributeQuery(attr, node=node, exists=True):
+                    cmds.setAttr('{}.{}'.format(node, attr), keyable=False, channelBox=False)

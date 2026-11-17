@@ -85,11 +85,19 @@ class TestGuideArguments(MayaTestCase):
         self.assertEqual(kwargs['name'], 'arm_r')
         self.assertEqual(kwargs['ikfk'], 'global_ctrl.r_arm')
         self.assertEqual(kwargs['inputs']['input_fk'], 'clavicle_r_ctrl')
-        self.assertEqual(kwargs['spaces']['hand'], 'hand_01_r_ik_srt')
+        self.assertEqual(kwargs['spaces']['hand'], 'hand_r_ik_ctrl')
         # only what differs from the (left side) defaults is stored
         stored = guide.get_guide_data(mirror_root)['kwargs']
         self.assertNotIn('pv_distance', stored)
         self.assertIn('inputs', stored)
+
+    def test_bind_joints_are_stored_and_mirrored(self):
+        bind_joints = {'bone 01': 'upperarm_l', 'bone 02': 'lowerarm_l', 'bone 03': 'hand_l'}
+        root = builder.add_module(self.Limb, dict(builder.module_defaults(self.Limb), bind_joints=bind_joints))
+        self.assertEqual(guide.get_guide_data(root)['kwargs']['bind_joints'], bind_joints)
+        self.assertEqual(guide.module_from_guide(root).bind_joints, bind_joints)
+        mirror = guide.module_from_guide(guide.mirror_guide(root))
+        self.assertEqual(mirror.bind_joints, {'bone 01': 'upperarm_r', 'bone 02': 'lowerarm_r', 'bone 03': 'hand_r'})
 
     def test_update_prunes_defaults(self):
         root = builder.add_module(self.Limb, dict(builder.module_defaults(self.Limb), stretch=True))
@@ -112,7 +120,9 @@ class TestGuideFeatures(MayaTestCase):
     def test_virtual_guides(self):
         classes = module_classes()
         foot = guide.module_from_guide(builder.add_module(classes['Foot'], builder.module_defaults(classes['Foot'])))
-        self.assertMatricesClose(list(foot.module_matrices['foot_ik'])[:12], list(om.MMatrix())[:12])
+        # world aligned, +z up and +y back (Foot.set_matrices())
+        self.assertMatricesClose(list(foot.module_matrices['foot_ik'])[:12],
+                                 list(math.create_matrix(rotation=[-90, 0, 0]))[:12])
         self.assertVectorsClose(math.translation_from_matrix(foot.module_matrices['foot_ik']),
                                 math.translation_from_matrix(foot.module_matrices['foot']))
         spine = guide.module_from_guide(builder.add_module(classes['QuadrupedSpine'],
@@ -154,6 +164,46 @@ class TestGuideFeatures(MayaTestCase):
                 for a, b in zip(loaded[name], matrices):
                     self.assertMatricesClose(a, b, msg=name)
 
+    def test_change_guide_count(self):
+        """ Changing the guide count recreates the guide: kept guides keep their placement, new guides
+        continue the chain last segment, the name and options are kept. """
+        cls = module_classes()['Tail']
+        root = builder.add_module(cls, dict(builder.module_defaults(cls), name='tail', stretch=False),
+                                  guide_options={'count': 4})
+        cmds.xform(root, translation=[0, 10, 0], worldSpace=True)
+        nodes = guide.get_guide_nodes(root)
+        cmds.xform(nodes['02'], translation=[0, 120, -100], worldSpace=True)
+        cmds.xform(nodes['03'], translation=[0, 130, -120], worldSpace=True)
+        placed = {key: position(node) for key, node in nodes.items()}
+
+        root = builder.update_module(root, guide.module_kwargs(root), guide_options={'count': 6})
+        self.assertEqual(guide.get_guide_data(root)['guide_options']['count'], 6)
+        self.assertFalse(guide.module_kwargs(root)['stretch'])
+        nodes = guide.get_guide_nodes(root)
+        self.assertEqual(sorted(nodes), ['00', '01', '02', '03', '04', '05'])
+        for key, value in placed.items():
+            self.assertVectorsClose(position(nodes[key]), value, msg=key)
+        self.assertVectorsClose(position(nodes['04']), [0, 140, -140])
+        self.assertVectorsClose(position(nodes['05']), [0, 150, -160])
+        self.assertEqual(len(guide.module_from_guide(root).module_matrices), 6)
+
+        root = builder.update_module(root, guide.module_kwargs(root), guide_options={'count': 3})
+        self.assertEqual(sorted(guide.get_guide_nodes(root)), ['00', '01', '02'])
+        self.assertVectorsClose(position(guide.get_guide_nodes(root)['02']), placed['02'])
+        self.assertEqual(guide.list_guides(), cmds.ls(root, long=True))
+        # unchanged options don't recreate the guide
+        uuid = cmds.ls(root, uuid=True)
+        builder.update_module(root, guide.module_kwargs(root), guide_options={'count': 3})
+        self.assertEqual(cmds.ls(root, uuid=True), uuid)
+
+    def test_change_guide_options_keeps_preset_overrides(self):
+        cls = module_classes()['GenericChain']
+        root = builder.add_module(cls, dict(builder.module_defaults(cls), name='chain'),
+                                  guide_options={'count': 3, 'up_fallback': '+z'})
+        root = builder.update_module(root, guide.module_kwargs(root), guide_options={'count': 5})
+        self.assertEqual(guide.get_guide_data(root)['guide_options'], {'count': 5, 'up_fallback': '+z'})
+        self.assertEqual(builder.shown_guide_options(root), {'count': 5})
+
     def test_rename(self):
         cls = module_classes()['GenericChain']
         root = builder.add_module(cls, dict(builder.module_defaults(cls), name='tail'), guide_options={'count': 4})
@@ -161,3 +211,73 @@ class TestGuideFeatures(MayaTestCase):
         self.assertTrue(cmds.objExists('tailB_guide'))
         self.assertTrue(cmds.objExists('tailB_03_guide'))
         self.assertFalse(cmds.objExists('tail_guide'))
+
+
+class TestSampleGuides(MayaTestCase):
+    """ Spline sample guides: bones start at the closest spline point to their guide. """
+
+    def add_tail(self, **guide_options):
+        cls = module_classes()['Tail']
+        options = dict({'count': 4, 'sample_guides': True}, **guide_options)
+        return builder.add_module(cls, dict(builder.module_defaults(cls), name='tail', inputs={'tail': 'global_ctrl'},
+                                            bones_number=3), guide_options=options)
+
+    def test_spread_along_the_chain(self):
+        root = self.add_tail()
+        nodes = guide.get_guide_nodes(root)
+        self.assertEqual(sorted(key for key in nodes if key.startswith('sample')), ['sample_01', 'sample_02', 'sample_03'])
+        self.assertVectorsClose(position(nodes['sample_01']), position(nodes['00']))
+        self.assertVectorsClose(position(nodes['sample_02']), (position(nodes['00']) + position(nodes['03'])) / 2.0)
+        self.assertVectorsClose(position(nodes['sample_03']), position(nodes['03']))
+        # sample guides are helpers: no matrices, the tip guide aim is unchanged
+        with_samples = guide.module_from_guide(root).module_matrices
+        cmds.delete(root)
+        plain = guide.module_from_guide(self.add_tail(sample_guides=False)).module_matrices
+        self.assertEqual(len(with_samples), 4)
+        for a, b in zip(with_samples, plain):
+            self.assertMatricesClose(a, b)
+
+    def test_bones_follow_their_guides(self):
+        root = self.add_tail()
+        nodes = guide.get_guide_nodes(root)
+        start, end = position(nodes['00']), position(nodes['03'])
+        targets = [start + (end - start) * fraction for fraction in (0.1, 0.25, 0.7)]
+        for key, target in zip(['sample_01', 'sample_02', 'sample_03'], targets):
+            # off the spline: the bone goes to the closest spline point
+            cmds.xform(nodes[key], translation=list(target + om.MVector(0, 4, 0)), worldSpace=True)
+        builder.build()
+        for i, target in enumerate(targets):
+            self.assertVectorsClose(position('tail_{:02d}_bone_srt'.format(i + 1)), target, tolerance=0.05)
+
+    def test_snap_to_bind_joints(self):
+        root = self.add_tail()
+        joint = cmds.createNode('joint', name='tail_02_jnt')
+        cmds.xform(joint, translation=[1, 2, 3], worldSpace=True)
+        root = builder.update_module(root, dict(guide.module_kwargs(root), bind_joints={'bone 02': 'tail_02_jnt'}))
+        self.assertTrue(builder.has_sample_guides(root))
+        snapped, missing = builder.snap_sample_guides(root)
+        self.assertEqual((snapped, missing), (['sample_02'], ['sample_01', 'sample_03']))
+        self.assertVectorsClose(position(guide.get_guide_nodes(root)['sample_02']), [1, 2, 3])
+        builder.spread_sample_guides(root)
+        nodes = guide.get_guide_nodes(root)
+        self.assertVectorsClose(position(nodes['sample_02']), (position(nodes['00']) + position(nodes['03'])) / 2.0)
+
+    def test_bones_number_change_recreates_the_samples(self):
+        root = self.add_tail()
+        cmds.xform(guide.get_guide_nodes(root)['sample_01'], translation=[0, 1, 0], relative=True)
+        moved = position(guide.get_guide_nodes(root)['sample_01'])
+        root = builder.update_module(root, dict(guide.module_kwargs(root), bones_number=5))
+        nodes = guide.get_guide_nodes(root)
+        self.assertIn('sample_05', nodes)
+        self.assertVectorsClose(position(nodes['sample_01']), moved)
+        root = builder.update_module(root, guide.module_kwargs(root), guide_options={'count': 4, 'sample_guides': False})
+        self.assertFalse(builder.has_sample_guides(root))
+
+    def test_modules_build_with_sample_guides(self):
+        classes = module_classes()
+        for name in ('Tail', 'QuadrupedSpine', 'QuadrupedNeck', 'GenericSpline'):
+            cls = classes[name]
+            self.assertIn('sample_guides', builder.guide_option_defaults(cls), name)
+            root = builder.add_module(cls, builder.module_defaults(cls), guide_options={'sample_guides': True})
+            self.assertTrue(builder.has_sample_guides(root), name)
+        builder.build()

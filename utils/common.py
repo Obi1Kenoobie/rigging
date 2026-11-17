@@ -7,24 +7,70 @@ from rigging.utils.name import Name
 
 
 def get_parent(dag_node, **kwargs):
+    """Returns the parent of dag_node.
+
+    Args:
+        dag_node (str): DAG node.
+        **kwargs: Passed to cmds.listRelatives, eg. fullPath.
+
+    Returns:
+        str | None: Parent node, None if dag_node is parented to the world.
+    """
     parent = cmds.listRelatives(dag_node, parent=True, **kwargs)
     if parent:
         return parent[0]
 
 
 def get_children(dag_node, **kwargs):
+    """Returns the direct children of dag_node (shapes included).
+
+    Args:
+        dag_node (str): DAG node.
+        **kwargs: Passed to cmds.listRelatives, eg. type.
+
+    Returns:
+        list[str] | None: Children, None if there are none.
+    """
     return cmds.listRelatives(dag_node, children=True, **kwargs)
 
 
 def get_shapes(dag_node, **kwargs):
+    """Returns the shapes of dag_node.
+
+    Args:
+        dag_node (str): Transform node.
+        **kwargs: Passed to cmds.listRelatives.
+
+    Returns:
+        list[str] | None: Shapes, None if there are none.
+    """
     return cmds.listRelatives(dag_node, shapes=True, **kwargs)
 
 
 def get_shape(dag_node, **kwargs):
+    """Returns the first shape of dag_node, errors if it has none.
+
+    Args:
+        dag_node (str): Transform node.
+        **kwargs: Passed to cmds.listRelatives.
+
+    Returns:
+        str: First shape.
+    """
     return cmds.listRelatives(dag_node, shapes=True, **kwargs)[0]
 
 
 def get_override_color(dag_node, asString=False):
+    """Returns the drawing override color of dag_node.
+
+    Args:
+        dag_node (str): Node of a type in globals.OVERRIDE_TYPES.
+        asString (bool): If True an index color is returned as its color name (globals.COLOR_INDEX_TO_STR).
+
+    Returns:
+        int | str | list | None: Color index (or name) if overrideEnabled, else the overrideColorRGB value
+            if overrideRGBColors is on, else None. None for unsupported node types.
+    """
     if cmds.objectType(dag_node) in globals.OVERRIDE_TYPES:
         if cmds.getAttr(dag_node + '.overrideEnabled'):
             color = cmds.getAttr(dag_node + '.overrideColor')
@@ -38,6 +84,13 @@ def get_override_color(dag_node, asString=False):
 
 
 def set_override_color(dag_node, color=None, rgb_color=None):
+    """Enables the drawing override of dag_node and sets its index and/or RGB color.
+
+    Args:
+        dag_node (str): Node of a type in globals.OVERRIDE_TYPES (the index color is only set for these).
+        color (int | str | None): Color index or color name from globals.COLOR_STR.
+        rgb_color (list[float] | None): [r, g, b] values, enables overrideRGBColors when given.
+    """
     if isinstance(color, str) and color in globals.COLOR_STR:
         color = globals.COLOR_STR_TO_INDEX[color]
 
@@ -51,6 +104,24 @@ def set_override_color(dag_node, color=None, rgb_color=None):
 
 
 def create_node(node_type, name, matrix=None, parent=None, use_offset_matrix=False, syntax_list=None, add_to_suffix=None, add_to_tags=None, suffix=None):
+    """Creates a node named after the naming convention and optionally parents and places it.
+
+    For shape node types (eg. locator) the transform is returned. Parent and matrix only apply to transforms.
+
+    Args:
+        node_type (str): Maya node type.
+        name (str): Base name, usually the node the new node belongs to.
+        matrix (om.MMatrix | None): World matrix to apply, or the offsetParentMatrix value with use_offset_matrix.
+        parent (str | None): Parent node.
+        use_offset_matrix (bool): If True matrix is set directly on offsetParentMatrix.
+        syntax_list (list | None): Passed to Name.create_name.
+        add_to_suffix (str | None): Additional suffix.
+        add_to_tags (str | list[str] | None): Additional tags.
+        suffix (str | None): Suffix, defaults to globals.NODES_SUFFIX[node_type].
+
+    Returns:
+        str: Created node.
+    """
     node_name = _generate_suffix(name, syntax_list, add_to_tags, suffix, node_type, add_to_suffix)
             
     node = cmds.createNode(node_type)
@@ -90,6 +161,13 @@ def _generate_suffix(name, syntax_list, add_to_tags, suffix, node_type, add_to_s
 
 
 def zero(dag_node, translation=True, rotation=True):
+    """Resets the translation and/or rotation of dag_node to zero.
+
+    Args:
+        dag_node (str): Transform node.
+        translation (bool): If True zeroes translation.
+        rotation (bool): If True zeroes rotation.
+    """
     if translation:
         cmds.xform(dag_node, translation=[0.0, 0.0, 0.0])
     if rotation:

@@ -40,11 +40,23 @@ class RigModule(object):
         shape_up (str): Controls shape up axis.
         shape_aim (str): Controls shape aim axis.
         add_to_tags (str | list[str] | None): Extra name tags added to module nodes.
+        bind_joints (dict{str:str | list[str]} | None): Skeleton joints driven by the module, {output label:
+            joint or joints}, eg. {'bone 01': 'upperarm_l', 'spine 01': ['spine_01', 'spine_02']} (labels from
+            outputs(), joint names without namespace). Every module takes it, l/r tokens are flipped with the
+            other arguments when mirroring.
         **kwargs: Passed through to build().
     """
 
     # module_matrices container type read back from guides: dict (keyed by guide key) or list
     GUIDE_MATRICES = dict
+    # named argument sets applied over the defaults, offered by the rig builder (eg. Limb 'leg'), left side.
+    # A preset 'guide' entry holds guide options instead of arguments: 'positions' {guide key: [x, y, z]}
+    # and 'up_fallback' (see guides.guide.apply_spec_overrides()). DEFAULT_PRESET names the defaults, it
+    # can have an entry too (eg. its guide positions)
+    PRESETS = {}
+    DEFAULT_PRESET = 'default'
+    # outputs() label of the transform driven by sample guide N (see guide.sample_specs()), from 1
+    SAMPLE_OUTPUT = 'bone {:02d}'
 
     def __new__(cls, *args, **kwargs):
         instance = super(RigModule, cls).__new__(cls)
@@ -52,10 +64,11 @@ class RigModule(object):
         instance._init_args = (args, kwargs)
         return instance
 
-    def __init__(self, name=None, matrices=None, inputs=None, spaces=None, parent='rig_grp', shape_up='+y', shape_aim='+x', add_to_tags=None, **kwargs):
+    def __init__(self, name=None, matrices=None, inputs=None, spaces=None, parent='rig_grp', shape_up='+y', shape_aim='+x', add_to_tags=None, bind_joints=None, **kwargs):
         self.name = name
         self.namer = Name(name)
         self.add_to_tags = add_to_tags
+        self.bind_joints = dict(bind_joints or {})
         self.side = self.namer.side
         # copying containers so temporary inputs/spaces never modify the caller's (or a default) argument
         self.inputs = dict(inputs or {})
@@ -79,6 +92,8 @@ class RigModule(object):
         self.module_ctrls_set = None
         self.build_kwargs = kwargs
         self.guide_options = {}
+        # world positions of the sample guides (see guide.sample_specs()), None without them
+        self.sample_positions = None
         self.is_built = False
 
     def create(self):
@@ -126,6 +141,8 @@ class RigModule(object):
                 init_kwargs.update(value)
             else:
                 init_kwargs[key] = value
+        # base settings every module takes, child classes don't list them in their signature
+        init_kwargs.setdefault('bind_joints', {})
         return init_kwargs
 
     def node_name(self, index=None, tags=None, suffix='srt', part=None, tags_first=False):
@@ -180,6 +197,27 @@ class RigModule(object):
             dict{str:str}: {label: node name}, most useful first.
         """
         return {}
+
+    def bind_targets(self):
+        """ Resolves bind_joints output labels to the module output nodes.
+
+        Raises:
+            ValueError: A label isn't one of the module outputs, or a joint is bound twice.
+
+        Returns:
+            dict{str:str}: {joint: output node}, in bind_joints order.
+        """
+        outputs = self.outputs()
+        targets = {}
+        for label, joints in self.bind_joints.items():
+            if label not in outputs:
+                raise ValueError('{}: bind joints {} output "{}" does not exist, outputs are: {}.'.format(
+                    self.name, joints, label, ', '.join(outputs)))
+            for joint in [joints] if isinstance(joints, str) else joints:
+                if joint in targets:
+                    raise ValueError('{}: joint "{}" is bound to more than one output.'.format(self.name, joint))
+                targets[joint] = outputs[label]
+        return targets
 
     def required_inputs(self):
         """ list[str]: Input keys the module build reads, defaults to the keys of the class default inputs. """
@@ -237,6 +275,7 @@ class RigModule(object):
         # options the guide was created with (eg. chain count), set_matrices() overrides can use them
         self.guide_options = guide.get_guide_data(guide_root).get('guide_options', {})
         self.set_matrices(guide.read_matrices(self, guide_root))
+        self.sample_positions = guide.sample_positions(self, guide_root)
 
     @classmethod
     def from_guide(cls, guide_root):
@@ -290,6 +329,12 @@ class RigModule(object):
     
     def build(self, **kwargs):
         """ Method meant to be overriden by child class.
+        """
+        pass
+
+    def finalize(self):
+        """ Called by the rig once every module is built and the temporary inputs are replaced, meant to be
+        overriden by child class for work on other modules nodes (eg. attributes on their controls).
         """
         pass
 

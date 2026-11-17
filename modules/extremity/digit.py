@@ -11,6 +11,15 @@ from rigging.utils.connect import matrix_constraint
 
 
 
+FINGER_KEYS = ['metacarpal', 'digit_01', 'digit_02', 'digit_03', 'digit_end']
+THUMB_KEYS = ['digit_01', 'digit_02', 'digit_03', 'digit_end']
+
+
+def _digit_preset(name, keys, positions, up_fallback='+y', **kwargs):
+    """ Digit preset: left side name, guide positions (keys order) and the up fallback of straight digits. """
+    return dict(kwargs, name=name + '_l', guide={'positions': dict(zip(keys, positions)), 'up_fallback': up_fallback})
+
+
 class Digit(RigModule):
     """Finger/toe module: FK metacarpal control plus a 3 controls FK digit chain.
 
@@ -20,8 +29,28 @@ class Digit(RigModule):
         matrices (dict): 'metacarpal', 'digit_01', 'digit_02', 'digit_03' matrices.
         parent (str): Module top group parent.
         is_thumb (bool): If True skips the metacarpal control.
+
+    Presets: thumb, index (defaults), middle, ring and pinky, placed on the default hand guide. The up
+    fallback is used by straight digits: +y points toward the back of the hand.
     """
-    def __init__(self, 
+    DEFAULT_PRESET = 'index'
+    PRESETS = {'thumb': _digit_preset('thumb', THUMB_KEYS,
+                                      [(73.0, 143.0, 3.0), (75.0, 142.0, 7.0), (77.0, 141.5, 10.0), (79.0, 141.0, 12.5)],
+                                      is_thumb=True),
+               'index': _digit_preset('index', FINGER_KEYS,
+                                      [(73.0, 145.0, 1.0), (80.0, 145.0, 2.0), (84.0, 145.0, 2.0), (87.0, 145.0, 2.0),
+                                       (89.5, 145.0, 2.0)]),
+               'middle': _digit_preset('middle', FINGER_KEYS,
+                                       [(73.0, 145.0, -0.5), (80.5, 145.0, 0.0), (85.0, 145.0, 0.0), (88.5, 145.0, 0.0),
+                                        (91.0, 145.0, 0.0)]),
+               'ring': _digit_preset('ring', FINGER_KEYS,
+                                     [(73.0, 145.0, -2.0), (80.0, 145.0, -2.0), (84.5, 145.0, -2.0), (87.5, 145.0, -2.0),
+                                      (90.0, 145.0, -2.0)]),
+               'pinky': _digit_preset('pinky', FINGER_KEYS,
+                                      [(72.5, 145.0, -3.5), (79.0, 145.0, -4.0), (82.5, 145.0, -4.0), (85.0, 145.0, -4.0),
+                                       (87.0, 145.0, -4.0)])}
+
+    def __init__(self,
                  name='index_l', 
                  inputs={'digit' : 'hand_01_l_ikfk_srt'}, 
                  matrices={'metacarpal' : om.MMatrix(),

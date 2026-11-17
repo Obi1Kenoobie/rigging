@@ -25,6 +25,14 @@ children) with these keys:
         orient rule (eg. a world aligned IK control at the ankle guide).
     mirror (str): Virtual guide (no locator): behavior mirrored copy of this guide key across YZ
         (eg. a center module right hip following the left hip guide).
+    sample (bool): Spline sample guide (see sample_specs()): a helper placing a spline sample (eg. on the
+        joint it drives), read by RigModule.load_guide() into module.sample_positions. Never a default aim
+        target of its parent.
+    along (list[str]), fraction (float): Places the guide at this length fraction of the polyline through
+        these guide keys, instead of 'position' (eg. sample guides spread along a chain).
+
+Two guide options override the spec of any module (see apply_spec_overrides(), used by module presets):
+'positions' {guide key: [x, y, z]} and 'up_fallback' (axis, or {guide key: axis}).
 
 Right side modules (side 'r') get behavior mirrored matrices: aim and up axes are negated so
 mirrored controls rotate symmetrically.
@@ -127,12 +135,102 @@ def chain(keys, positions, parent=None, **options):
             for i, (key, position) in enumerate(zip(keys, positions))]
 
 
+def sample_specs(count, along, prefix='sample'):
+    """ Spline sample guides (keys prefix_01, prefix_02...) evenly spread along guide keys, each parented to
+    the along guide before it so it follows the chain.
+
+    Args:
+        count (int): Number of samples.
+        along (list[str]): Guide keys the spline goes through, root to tip.
+
+    Returns:
+        list[dict]: Guide descriptions, listed after the along guides.
+    """
+    specs = []
+    for i in range(count):
+        fraction = i / (count - 1.0) if count > 1 else 0.5
+        parent = along[min(int(fraction * (len(along) - 1)), len(along) - 1)]
+        specs.append({'key': '{}_{:02d}'.format(prefix, i + 1), 'sample': True, 'along': along,
+                      'fraction': fraction, 'parent': parent, 'orient': 'world', 'output': False,
+                      'line': False, 'size': 1.0})
+    return specs
+
+
+def sample_keys(specs):
+    """ list[str]: Sample guide keys of a guide spec, in order. """
+    return [spec['key'] for spec in specs if spec.get('sample')]
+
+
+def _position_along(nodes, keys, fraction):
+    """ World position at a length fraction of the polyline through guide nodes. """
+    points = [om.MVector(cmds.xform(nodes[key], query=True, translation=True, worldSpace=True)) for key in keys]
+    lengths = [(b - a).length() for a, b in zip(points, points[1:])]
+    remaining = sum(lengths) * fraction
+    for start, length, end in zip(points, lengths, points[1:]):
+        if remaining <= length and length > 0.0:
+            return start + (end - start) * (remaining / length)
+        remaining -= length
+    return points[-1]
+
+
+def _place_along(nodes, specs):
+    """ Places the guides of specs with an 'along' key (see sample_specs()). """
+    for spec in specs:
+        if spec.get('along') and spec['key'] in nodes:
+            position = _position_along(nodes, spec['along'], spec.get('fraction', 0.0))
+            cmds.xform(nodes[spec['key']], translation=list(position), worldSpace=True)
+
+
+def place_sample_guides(guide_root):
+    """ Spreads the sample guides of a guide evenly along their chain again. """
+    module = module_instance(guide_root)
+    specs = _ordered_spec(module, module.guide_options)
+    _place_along(get_guide_nodes(guide_root), [spec for spec in specs if spec.get('sample')])
+
+
+def sample_positions(module, guide_root):
+    """ Returns the world positions of a guide sample guides (see sample_specs()), None if it has none. """
+    specs = _ordered_spec(module, get_guide_data(guide_root).get('guide_options', {}))
+    nodes = get_guide_nodes(guide_root)
+    keys = [key for key in sample_keys(specs) if key in nodes]
+    if not keys:
+        return None
+    return [cmds.xform(nodes[key], query=True, translation=True, worldSpace=True) for key in keys]
+
+
 def _is_virtual(spec):
     return 'source' in spec or 'mirror' in spec
 
 
+# guide options overriding any module guide spec, see apply_spec_overrides()
+SPEC_OVERRIDE_OPTIONS = ('positions', 'up_fallback')
+
+
+def apply_spec_overrides(specs, guide_options):
+    """ Applies the guide options overriding any module guide spec (eg. from module presets):
+
+    - 'positions' {guide key: [x, y, z]}: default positions (left side, mirrored for right side modules).
+    - 'up_fallback' (str | {guide key: str}): up fallback axis of the guides that have one, or per guide key.
+
+    Returns:
+        list[dict]: specs, modified in place.
+    """
+    positions = guide_options.get('positions') or {}
+    up_fallback = guide_options.get('up_fallback')
+    for spec in specs:
+        key = spec['key']
+        if key in positions:
+            spec['position'] = tuple(positions[key])
+        if isinstance(up_fallback, dict):
+            if key in up_fallback:
+                spec['up_fallback'] = up_fallback[key]
+        elif up_fallback and 'up_fallback' in spec:
+            spec['up_fallback'] = up_fallback
+    return specs
+
+
 def _ordered_spec(module, guide_options):
-    specs = module.guide_spec(**guide_options)
+    specs = apply_spec_overrides(module.guide_spec(**guide_options), guide_options)
     if not specs:
         raise NotImplementedError('{} has no guide spec.'.format(type(module).__name__))
     keys = set()
@@ -282,6 +380,8 @@ def create_guide(module, matrix=None, parent=None, **guide_options):
                 _create_curve(guide_node_name(module.name, key) + '_crv', [nodes[spec['parent']], node], root)
         nodes[key] = cmds.ls(node, long=True)[0]
 
+    _place_along(nodes, specs)
+
     # preview curves through guides (eg. the neck spline)
     for curve in module.guide_curves(**guide_options):
         _create_curve(guide_node_name(module.name, curve['name']) + '_crv', [nodes[key] for key in curve['keys']],
@@ -326,7 +426,8 @@ def compute_matrices(module, specs, nodes):
     specs_by_key = {spec['key']: spec for spec in specs}
     children = {}
     for spec in specs:
-        children.setdefault(spec.get('parent'), []).append(spec['key'])
+        if not spec.get('sample'):
+            children.setdefault(spec.get('parent'), []).append(spec['key'])
 
     positions = {key: math.translation_from_matrix(math.get_matrix(node)) for key, node in nodes.items()}
     matrices = {}
@@ -427,18 +528,27 @@ def module_from_guide(guide_root):
     return module
 
 
-def build_modules(guide_roots=None):
+def build_modules(guide_roots=None, progress=None):
     """ Builds the modules of the given guides (all scene guides by default).
 
     Modules are linked by input names and temporary inputs, so the build order doesn't matter.
     Run rigging.utils.rig.replace_temporary_inputs() afterwards (Rig does it after build()).
+
+    Args:
+        guide_roots (list[str] | None): Guides to build.
+        progress (callable | None): Called with (index, module) before each module is built.
 
     Returns:
         list[RigModule]: Built modules.
     """
     guide_roots = guide_roots if guide_roots is not None else list_guides()
     modules = [module_from_guide(root) for root in guide_roots]
-    return [module.create() for module in modules]
+    built = []
+    for index, module in enumerate(modules):
+        if progress:
+            progress(index, module)
+        built.append(module.create())
+    return built
 
 
 def rename_guide(guide_root, new_name):
@@ -482,6 +592,57 @@ def set_guide_kwargs(guide_root, kwargs):
     data['kwargs'] = _overrides(_import_class(data['module']), kwargs)
     _set_guide_data(guide_root, data)
     return guide_root
+
+
+def set_guide_options(guide_root, guide_options):
+    """ Recreates a guide with new guide options (eg. chain count), keeping its placement: the root and the
+    guides whose key is still in the spec keep their transforms. New guides added at the tip of a chain
+    continue its last segment, other new guides get their default offset from their parent guide.
+
+    Returns:
+        str: Guide root.
+    """
+    data = get_guide_data(guide_root)
+    root = cmds.ls(guide_root, long=True)[0]
+    module = _instance_from_data(data)
+    old_parents = {spec.get('parent') for spec in _ordered_spec(module, data.get('guide_options', {}))}
+    # validated before deleting anything
+    specs = _ordered_spec(module, guide_options)
+
+    parent = (cmds.listRelatives(root, parent=True, fullPath=True) or [None])[0]
+    siblings = cmds.listRelatives(parent, children=True, fullPath=True) if parent else cmds.ls(assemblies=True, long=True)
+    index = siblings.index(root)
+    matrix = cmds.xform(root, query=True, matrix=True, worldSpace=True)
+    local_matrices = {key: cmds.xform(node, query=True, matrix=True, objectSpace=True)
+                      for key, node in get_guide_nodes(root).items()}
+    cmds.delete(root)
+
+    new_root = create_guide(module, matrix=matrix, parent=parent, **guide_options)
+    if not parent:
+        new_root = cmds.parent(new_root, world=True)[0]
+    cmds.reorder(new_root, front=True)
+    cmds.reorder(new_root, relative=index)
+    nodes = get_guide_nodes(new_root)
+    for key, matrix in local_matrices.items():
+        if key in nodes:
+            _set_local_matrix(nodes[key], matrix)
+    # parents first, so a chain grown by several guides keeps going
+    spec_parents = {spec['key']: spec.get('parent') for spec in specs}
+    for spec in specs:
+        key, parent_key = spec['key'], spec.get('parent')
+        if key in local_matrices or key not in nodes or parent_key not in nodes or spec.get('along'):
+            continue
+        grand_parent_key = spec_parents.get(parent_key)
+        was_tip = parent_key in local_matrices and parent_key not in old_parents
+        if grand_parent_key in nodes and (was_tip or parent_key not in local_matrices):
+            parent_position = om.MVector(cmds.xform(nodes[parent_key], query=True, translation=True, worldSpace=True))
+            grand_parent_position = om.MVector(cmds.xform(nodes[grand_parent_key], query=True, translation=True,
+                                                          worldSpace=True))
+            position = parent_position * 2 - grand_parent_position
+            cmds.xform(nodes[key], translation=[position.x, position.y, position.z], worldSpace=True)
+    _place_along(nodes, [spec for spec in specs if spec['key'] not in local_matrices])
+    cmds.select(new_root)
+    return cmds.ls(new_root, long=True)[0]
 
 
 def mirror_guide(guide_root):

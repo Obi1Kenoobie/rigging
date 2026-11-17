@@ -1,4 +1,5 @@
 import maya.cmds as cmds
+import maya.api.OpenMaya as om
 
 from rigging.utils import curve, transform, common, attribute
 from rigging.utils.math import lerp
@@ -58,6 +59,12 @@ class Spline(object):
         self.spline = self
 
     def build_spline(self):
+        """Creates the driver nodes and the curve, and connects the driver nodes to the curve cvs.
+
+        The curve is rebuilt with a 0-1 parameter range. Stores driver_nodes, position_nodes, positions,
+        curve, curve_shape and default_length. If length_attr is True also adds a header and the normalised
+        length attribute on the attr_objs, storing curve_info and length_mult.
+        """
         self.driver_nodes = self.create_driver_nodes()
         self.position_nodes = [node for node in self.driver_nodes if cmds.objectType(node, isType='decomposeMatrix')]
         self.positions = self.get_driver_positions()
@@ -82,6 +89,16 @@ class Spline(object):
             self.length_mult = nodes[1]
 
     def create_driver_nodes(self):
+        """Creates the nodes providing the curve cv positions, in cv order.
+
+        Every driver gets a decomposeMatrix for its world position. With use_tangents, pointMatrixMult
+        tangent points along the aim axis are added around it (in tangent, position, out tangent; the first
+        driver has no in tangent, the last no out tangent) and their distance is driven by tangentIn and
+        tangentOut attributes added under a TANGENTS header on the matching attr_obj.
+
+        Returns:
+            list[str]: Driver nodes, one per curve cv.
+        """
         driver_nodes = []
         axis = self.aim_axis[-1]
         for i, driver in enumerate(self.drivers):
@@ -109,6 +126,11 @@ class Spline(object):
         return driver_nodes
 
     def get_driver_positions(self):
+        """Gets the current positions output by the driver nodes, used to create the curve cvs.
+
+        Returns:
+            list[tuple[float, float, float]]: One position per driver node.
+        """
         positions = []
         for node in self.driver_nodes:
             attr = '.output'
@@ -119,6 +141,16 @@ class Spline(object):
 
     @staticmethod
     def _add_connect_tangent(attr_obj, node, attr_name, axis):
+        """Adds a tangent attribute (if missing) and connects it to a tangent node inPoint axis.
+
+        tangentIn values are negated through a multDoubleLinear before being connected.
+
+        Args:
+            attr_obj (str): Object holding the tangent attribute.
+            node (str): pointMatrixMult tangent node.
+            attr_name (str): 'tangentIn' or 'tangentOut'.
+            axis (str): Axis letter, eg. 'x'.
+        """
         attr = attr_name
         if not cmds.attributeQuery(attr, node=attr_obj, exists=True):
             attr = attribute.add_attribute(attr_obj, attr_name, min=0.0, dv=1.0)
@@ -132,6 +164,12 @@ class Spline(object):
 
     @staticmethod
     def _connect_drivers(driver_nodes, curve_shape):
+        """Connects each driver node output to the curve control point with the same index.
+
+        Args:
+            driver_nodes (list[str]): decomposeMatrix / pointMatrixMult nodes in cv order.
+            curve_shape (str): Curve shape.
+        """
         for i in range(len(driver_nodes)):
             # tangent points are pointMatrixMult nodes (created as pointMatrixMultDL in Maya 2027+), positions
             # are decomposeMatrix nodes
@@ -147,6 +185,8 @@ class SplineSampler(Spline):
         Args (on top of Spline ones):
             driven (list[str] | None): transforms driven by the samples (None entries are skipped).
             sample_params (list[float] | None): samples position along the curve (0-1), evenly spread if None.
+            sample_positions (list[list[float]] | None): world positions the samples start closest to (eg. the
+                joints they drive), overrides sample_params. See closest_fractions().
             up_axis (str): samples up axis (eg: +y).
             offset_matrix (bool): if True drives the driven offsetParentMatrix, otherwise their srt.
             twist (bool): if True the up vector is interpolated from the drivers up axis along the curve.
@@ -162,6 +202,7 @@ class SplineSampler(Spline):
                  driven=None,
                  attr_objs=None,
                  sample_params=None,
+                 sample_positions=None,
                  degree=3,
                  bezier=True,
                  use_tangents=True,
@@ -200,11 +241,16 @@ class SplineSampler(Spline):
         self.sample_params = sample_params
         self.aim_next = aim_next
 
-        if not self.sample_params and self.driven:
+        if sample_positions:
+            # computed once the curve exists
+            self.sample_params = [0.0] * len(sample_positions)
+        elif not self.sample_params and self.driven:
             self.sample_params = lerp(0.0001, 0.9999, num=len(driven))
         self.sample_base_names = create_chain_names(len(self.sample_params), name=self.namer.name, add_to_tags='sample')
 
         self.build_spline()
+        if sample_positions:
+            self.sample_params = closest_fractions(self.curve_shape, sample_positions)
 
         self.motion_paths, self.sample_matrices = self._create_samples()
         
@@ -221,6 +267,13 @@ class SplineSampler(Spline):
             self._connect_driven()
 
     def _create_samples(self):
+        """Creates a motionPath (fraction mode, vector world up) and composeMatrix per sample param.
+
+        Each param is stored on the curve shape as a sampleNN attribute driving the motion path uValue.
+
+        Returns:
+            tuple[list[str], list[str]]: Motion path nodes, composeMatrix nodes (translate and rotate).
+        """
         motion_paths = []
         sample_matrices = []
         for i, obj in enumerate(self.sample_params):
@@ -242,6 +295,11 @@ class SplineSampler(Spline):
         return motion_paths, sample_matrices
 
     def _connect_driven(self):
+        """Connects the sample matrices to the driven transforms, skipping None entries.
+
+        The matrix is made local to the driven parent (if any), then connected to offsetParentMatrix or,
+        if offset_matrix is False, decomposed into translate, rotate and scale.
+        """
         for i, obj in enumerate(self.driven):
             if obj:
                 parent = common.get_parent(obj)
@@ -308,11 +366,20 @@ class SplineSampler(Spline):
         self.sample_matrices = aim_nodes
 
     def _connect_up_vector(self):
+        """Drives every motion path world up vector with the object_up up_axis direction."""
         up_node = transform.create_axis_nodes(self.object_up, axes=[self.up_axis], position=False, local=True)[0]
         for mpath in self.motion_paths:
             cmds.connectAttr(up_node + '.output', mpath + '.worldUpVector')
     
     def _stretch_setup(self):
+        """Adds stretch, compress, spline scale and spline offset proxy attributes on the drivers.
+
+        Sample uValues become sample * spline_scale * length factor + spline_offset / arc length, where the
+        length factor blends between 1 (follow the curve) and 1 / normalised length (keep the rest length)
+        using the stretch or compress attribute depending on the curve being longer or shorter than at rest.
+        Samples past the curve ends are extrapolated along the aim axis of the first or last driver.
+        Replaces sample_matrices with the resulting blendMatrix nodes.
+        """
         # add proxy attributes to drivers
         stretch_attr = f'{self.namer.name}_stretch'
         compress_attr = f'{self.namer.name}_compress'
@@ -433,6 +500,11 @@ class SplineSampler(Spline):
         self.sample_matrices = sample_blends
         
     def _twist_setup(self):
+        """Drives each motion path world up vector by interpolating the drivers up_axis vectors along the curve.
+
+        A ramp per sample holds the drivers world up vectors at their closest curve parameters and is
+        sampled at the closest parameter of the sample position.
+        """
         driver_nearest_nodes = []
         driver_point_mtxs = []
         rotate_axis = self.aim_axis[-1].upper()
@@ -460,7 +532,38 @@ class SplineSampler(Spline):
             driven_nearest_nodes.append(nearest_node)
 
 
+def closest_fractions(curve_shape, positions):
+    """ Returns the curve length fractions (motion path fraction mode uValues) of the closest curve points to
+    world positions, kept in (0.0001, 0.9999) like the evenly spread samples.
+
+    Args:
+        curve_shape (str): Nurbs curve shape.
+        positions (list[list[float] | om.MVector | om.MPoint]): World positions.
+
+    Returns:
+        list[float]: One fraction per position, in the positions order.
+    """
+    curve_fn = om.MFnNurbsCurve(om.MSelectionList().add(curve_shape).getDagPath(0))
+    length = curve_fn.length()
+    fractions = []
+    for position in positions:
+        _, param = curve_fn.closestPoint(om.MPoint(*list(position)[:3]), space=om.MSpace.kWorld)
+        fractions.append(min(max(curve_fn.findLengthFromParam(param) / length, 0.0001), 0.9999))
+    return fractions
+
+
 def add_length_attribute(crv, attr_objs):
+    """Adds a normalised curve length attribute (current arc length / rest length) on the given objects.
+
+    The attribute is named '<curve basename>_length' and is not keyable.
+
+    Args:
+        crv (str): Curve transform.
+        attr_objs (list[str]): Objects receiving the length attribute.
+
+    Returns:
+        list[str]: curveInfo node, multDoubleLinear node outputting the normalised length.
+    """
     base_name = Name(crv).get_basename(namespace=False)
     curve_shape = common.get_shape(crv)
     curve_info = common.create_node('curveInfo', crv, add_to_tags='length')
@@ -469,9 +572,10 @@ def add_length_attribute(crv, attr_objs):
     cmds.connectAttr(curve_shape + '.worldSpace[0]', curve_info + '.inputCurve')
     cmds.connectAttr(curve_info + '.arcLength', mult + '.input1')
     cmds.setAttr(mult + '.input2', 1/curve.get_length(curve_shape))
+    attr = f'{base_name}_length'
     for obj in attr_objs:
-        if not cmds.attributeQuery('length', node=obj, exists=True):
-            attribute.add_attribute(obj, f'{base_name}_length', keyable=False)
-        cmds.connectAttr(mult + '.output', obj + f'.{base_name}_length')
+        if not cmds.attributeQuery(attr, node=obj, exists=True):
+            attribute.add_attribute(obj, attr, keyable=False)
+        cmds.connectAttr(mult + '.output', '{}.{}'.format(obj, attr))
         
     return [curve_info, mult]

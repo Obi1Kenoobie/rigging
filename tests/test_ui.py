@@ -1,4 +1,6 @@
 """Rig builder UI (offscreen Qt): option forms, add dialog, guide list, unsaved option edits, script jobs."""
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -61,6 +63,31 @@ class TestForms(UITestCase):
             fields['rgb_color'].pick()
         self.assertEqual(fields['rgb_color'].value(), [1.0, 0.25, 0.0])
 
+    def test_bind_joints_field(self):
+        form = rb.OptionsForm()
+        bind_joints = {'bone 01': 'upperarm_l', 'bone 02': ['lowerarm_l', 'elbow_l']}
+        form.set_kwargs(dict(builder.module_defaults(self.classes['Limb']), bind_joints=bind_joints))
+        field = form.fields['bind_joints']
+        self.assertIsInstance(field, rb.DictEditor)
+        self.assertTrue(field.strip_namespace)
+        self.assertEqual(form.kwargs()['bind_joints'], bind_joints)
+
+    def test_dict_editor_name_column(self):
+        """ The name column starts wide enough for the names and dropdown arrow, a user width is remembered. """
+        rb.DictEditor._key_widths.clear()
+        labels = {'bone 01': 'a', 'tangent end long label': 'b'}
+        editor = rb.DictEditor({'bone 01': 'neck_01'}, headers=('Output', 'Joints'), key_choices=lambda: labels)
+        header = editor.table.horizontalHeader()
+        self.assertEqual(header.sectionResizeMode(0), QtWidgets.QHeaderView.Interactive)
+        self.assertGreater(editor.table.columnWidth(0),
+                           editor.table.fontMetrics().horizontalAdvance('tangent end long label'))
+        header.resizeSection(0, 222)
+        other = rb.DictEditor({}, headers=('Output', 'Joints'), key_choices=lambda: labels)
+        self.assertEqual(other.table.columnWidth(0), 222)
+        # other kinds of tables keep their own width
+        self.assertNotEqual(rb.DictEditor({'body': 'body_ctrl'}).table.columnWidth(0), 222)
+        rb.DictEditor._key_widths.clear()
+
     def test_edited_signal(self):
         form = rb.OptionsForm()
         form.set_kwargs(builder.module_defaults(self.classes['Generic']))
@@ -90,8 +117,49 @@ class TestAddDialog(UITestCase):
         kwargs, options = dialog.values()
         self.assertEqual(kwargs['name'], 'arm_r')
         self.assertEqual(kwargs['inputs']['input_fk'], 'clavicle_r_ctrl')
-        self.assertEqual(options, {})
+        # the default (arm) preset guide positions
+        self.assertEqual(set(options), {'positions', 'up_fallback'})
         self.assertEqual(rb.AddModuleDialog(self.classes['GenericChain']).values()[1], {'count': 3})
+
+    def test_presets(self):
+        dialog = rb.AddModuleDialog(self.classes['Limb'])
+        self.assertEqual([dialog.preset_combo.itemText(i) for i in range(dialog.preset_combo.count())], ['arm', 'leg'])
+        dialog.side_combo.setCurrentText('r')
+        dialog.preset_combo.setCurrentText('leg')
+        kwargs = dialog.values()[0]
+        self.assertEqual((kwargs['name'], kwargs['ikfk'], kwargs['isLeg']), ('leg_r', 'global_ctrl.r_leg', True))
+        self.assertEqual(kwargs['inputs']['input_footroll'], 'foot_r_ik_ctrl')
+        dialog.preset_combo.setCurrentText('arm')
+        self.assertEqual(dialog.values()[0]['name'], 'arm_r')
+        # modules without presets don't show the combo
+        self.assertTrue(rb.AddModuleDialog(self.classes['Wing']).preset_combo.isHidden())
+
+    def test_bind_joints_output_dropdown(self):
+        """ The bind joints output dropdown follows the options being edited (preset, chain count). """
+        dialog = rb.AddModuleDialog(self.classes['Limb'])
+        dialog.preset_combo.setCurrentText('leg')
+        editor = dialog.form.fields['bind_joints']
+        # + picks the first unused output
+        editor.add_row(editor._next_key(), 'thigh_l')
+        editor.add_row(editor._next_key(), 'calf_l')
+        key_field = editor.table.cellWidget(0, 0)
+        self.assertIsInstance(key_field, rb.OutputChoice)
+        key_field.refresh()
+        labels = [key_field.itemText(i) for i in range(key_field.count())]
+        self.assertIn('bone 01', labels)
+        self.assertIn('footroll end', labels)
+        self.assertEqual(list(dialog.form.kwargs()['bind_joints']), labels[:2])
+        self.assertEqual(key_field.itemData(labels.index('fk thigh'), QtCore.Qt.ToolTipRole), 'thigh_l_fk_ctrl')
+        # a label that isn't an output is flagged
+        key_field.setEditText('bone 09')
+        self.assertIn('Not an output', key_field.toolTip())
+        key_field.setEditText('bone 01')
+        self.assertEqual(key_field.toolTip(), 'leg_01_l_ikfk_srt')
+
+        chain = rb.AddModuleDialog(self.classes['GenericChain'])
+        chain.guide_form.fields['count'].setValue(5)
+        self.assertIn('05', chain.form.module_outputs())
+        self.assertNotIn('06', chain.form.module_outputs())
 
     def test_modeless_add(self):
         ui = rb.RigBuilderUI()
@@ -149,6 +217,9 @@ class TestMainWindow(UITestCase):
         self.assertEqual([item.text(0) for item in self.ui.guides_tree.selectedItems()], ['armB_r'])
         self.ui.build_rig()
         self.assertTrue(builder.is_built())
+        # the progress bar reached the end and is hidden once built
+        self.assertEqual(self.ui.build_progress.value(), self.ui.build_progress.maximum())
+        self.assertFalse(self.ui.build_progress.isVisible())
         self.ui.unbuild_rig()
         self.assertFalse(builder.is_built())
 
@@ -192,6 +263,79 @@ class TestMainWindow(UITestCase):
         self._select(self.clavicle)
         self.process_events()
         self.assertEqual(guide.module_kwargs(builder.find_module('arm_l'))['pv_distance'], 25.0)
+
+    def test_guide_options_of_the_selected_guide(self):
+        cls = self.classes['Tail']
+        tail = builder.add_module(cls, dict(builder.module_defaults(cls), name='tail'), guide_options={'count': 4})
+        self.ui.refresh_guides()
+        self._select(tail)
+        self.assertFalse(self.ui.guide_box.isHidden())
+        self.assertEqual(self.ui.guide_form.fields['count'].value(), 4)
+        self.ui.guide_form.fields['count'].setValue(7)
+        self.assertTrue(self.ui.options_dirty())
+        # the bind joints dropdown follows the edited count
+        self.assertIn('06', self.ui.options_form.module_outputs())
+        self.ui.apply_options()
+        self.assertFalse(self.ui.options_dirty())
+        tail = builder.find_module('tail')
+        self.assertEqual(len(guide.get_guide_nodes(tail)), 7)
+        self.assertEqual(self._shown_name(), 'tail')
+        # modules without guide options hide the box
+        self._select(self.clavicle)
+        self.assertTrue(self.ui.guide_box.isHidden())
+
+    def test_sample_guides_buttons(self):
+        cls = self.classes['Tail']
+        tail = builder.add_module(cls, dict(builder.module_defaults(cls), name='tail'), guide_options={'count': 4})
+        self.ui.refresh_guides()
+        self._select(tail)
+        self.assertTrue(self.ui.samples_row.isHidden())
+        self.ui.guide_form.fields['sample_guides'].setChecked(True)
+        self.ui.apply_options()
+        self.assertFalse(self.ui.samples_row.isHidden())
+        # unapplied edits first
+        self.ui.options_form.fields['size'].setValue(9.0)
+        self.ui.snap_sample_guides()
+        self.assertIn('Apply or Revert', self.ui.status_label.text())
+        self.ui.show_options(force=True)
+        self.ui.snap_sample_guides()
+        self.assertIn('No bind joint', self.ui.status_label.text())
+        self.ui.spread_sample_guides()
+        self.assertIn('spread', self.ui.status_label.text())
+
+    def test_bind_joints_outputs_of_the_selected_guide(self):
+        self._select(self.arm)
+        self.assertIn('bone 01', self.ui.options_form.module_outputs())
+        # unapplied edits are taken into account
+        fk_names = self.ui.options_form.fields['fk_names']
+        fk_names.set_value(['shoulder', 'elbow', 'wrist'])
+        self.assertIn('fk shoulder', self.ui.options_form.module_outputs())
+        self._select(self.clavicle)
+        self.assertEqual(list(self.ui.options_form.module_outputs()), ['control'])
+
+    def test_guide_presets(self):
+        shipped_path = builder.PRESETS_PATH
+        builder.PRESETS_PATH = os.path.join(tempfile.mkdtemp(), '_presets')
+        self.addCleanup(setattr, builder, 'PRESETS_PATH', shipped_path)
+        menu = self.ui.presets_button.menu()
+        self.ui._fill_presets_menu()
+        self.assertEqual([action.text() for action in menu.actions() if action.text()], ['No guide presets', 'Save as Preset...'])
+
+        self.ui.save_preset('arm_test')
+        self.assertEqual(builder.guide_presets(), ['arm_test'])
+        # replacing asks, Yes overwrites
+        self.ui.save_preset('arm_test')
+        self.assertIn('Replace the "arm_test" guide preset?', self.messages[-1])
+
+        self.ui._fill_presets_menu()
+        load_action = [action for action in menu.actions() if action.text() == 'Arm test'][0]
+        # Yes replaces the scene guides
+        load_action.trigger()
+        self.assertEqual(sorted(module['name'] for module in builder.list_modules()), ['arm_l', 'clavicle_l'])
+        # No adds them: the names already exist, reported
+        self.answer = QtWidgets.QMessageBox.No
+        load_action.trigger()
+        self.assertIn('already exists', self.messages[-1])
 
 
 class TestScriptJobs(UITestCase):
@@ -266,7 +410,7 @@ class TestConnections(UITestCase):
         field = self._input_field('input_fk')
         self.assertEqual(field.line_edit.property('status'), 'module')
         self.assertIn('clavicle_l', field.line_edit.toolTip())
-        # hand_01_l_ik_srt: no Hand module
+        # hand_l_ik_ctrl: no Hand module
         self.assertEqual(self._input_field('input_ik').line_edit.property('status'), 'missing')
         field.set_value('nothing_ctrl')
         self.assertEqual(field.line_edit.property('status'), 'missing')
@@ -277,7 +421,7 @@ class TestConnections(UITestCase):
     def test_guides_list_shows_issues(self):
         items = {self.ui.guides_tree.topLevelItem(i).text(0): self.ui.guides_tree.topLevelItem(i)
                  for i in range(self.ui.guides_tree.topLevelItemCount())}
-        self.assertIn('hand_01_l_ik_srt', items['arm_l'].toolTip(0))
+        self.assertIn('hand_l_ik_ctrl', items['arm_l'].toolTip(0))
         self.assertEqual(items['arm_l'].foreground(0).color().name(), rb.SEVERITY_COLORS['warning'])
 
     def test_check_dialog(self):
@@ -295,7 +439,7 @@ class TestConnections(UITestCase):
         builder.add_module(self.classes['Hand'], builder.module_defaults(self.classes['Hand']))
         self.ui.refresh_guides()
         messages = [dialog.tree.topLevelItem(i).text(2) for i in range(dialog.tree.topLevelItemCount())]
-        self.assertFalse([message for message in messages if 'hand_01_l_ik_srt' in message])
+        self.assertFalse([message for message in messages if 'hand_l_ik_ctrl' in message])
         dialog.close()
 
     def test_build_asks_on_issues(self):
@@ -307,3 +451,16 @@ class TestConnections(UITestCase):
         self.answer = QtWidgets.QMessageBox.Yes
         self.ui.build_rig()
         self.assertTrue(builder.is_built())
+
+    def test_fields_never_touch_the_style(self):
+        """ In Maya style() wraps the shared QProxyStyle, PySide can delete it with the wrapper (the add dialog
+        then failed on every driver field). """
+        with mock.patch.object(QtWidgets.QWidget, 'style', side_effect=AssertionError('style() used')):
+            dialog = rb.AddModuleDialog(self.classes['Limb'], self.ui.catalog)
+            field = dialog.form.fields['inputs'].table.cellWidget(0, 1)
+            field.set_value('nothing_ctrl')
+            self.assertEqual(field.line_edit.property('status'), 'missing')
+            self.assertEqual(field.line_edit.styleSheet(), rb.FLAGGED_STYLE)
+            field.set_value('global_ctrl')
+            self.assertEqual(field.line_edit.styleSheet(), '')
+            dialog.close()

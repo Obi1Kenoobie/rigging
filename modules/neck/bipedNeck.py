@@ -40,12 +40,9 @@ class BipedNeck(RigModule):
                                         **kwargs)
     
     def guide_spec(self, **guide_options):
-        # neck aims +y up the chain, +z faces forward, the end guide (head base) gives neck_02 its aim
-        specs = chain(['neck_01', 'neck_02', 'neck_end'],
-                      [(0.0, 148.0, -3.0), (0.0, 154.0, -2.0), (0.0, 160.0, 0.0)],
-                      aim_axis='+y', up_axis='+z', up='+z', size=3.0)
-        specs[-1]['output'] = False
-        return specs
+        # free guides: the controls use the locators orientation (world aligned by default: +y up the chain,
+        # +z forward)
+        return chain(['neck_01', 'neck_02'], [(0.0, 148.0, -3.0), (0.0, 154.0, -2.0)], orient='free', size=3.0)
 
     def outputs(self):
         return {'{:02d}'.format(i): self.node_name(index=i, suffix='ctrl') for i in (1, 2)}

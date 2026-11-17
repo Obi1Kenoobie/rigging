@@ -8,6 +8,31 @@ from rigging.parts.base import BaseChain
 
 
 class IK(BaseChain):
+    """Joint chain (rotations frozen) with an IK handle from the first to the last joint.
+
+    Exposes jnts (joint names, same as objs), joints (the Base objects), ik_handle, ik_effector and solver
+    on top of the BaseChain attributes.
+
+    Args:
+        name (str): Base name, also used for the IK handle and effector.
+        matrices (list[om.MMatrix]): One matrix per joint.
+        add_to_suffix (str | None): Added to the IK handle and effector suffix.
+        add_to_tags (str | list[str] | None): Tags added to the joint, handle and effector names.
+        parent (str | None): Parent of the first joint top.
+        handle_parent (str | None): Parent of the IK handle.
+        pole_vector (str | None): Pole vector constraint driver, used with the 'ikRPsolver' only.
+        solver (str): IK solver, eg. 'ikRPsolver' or 'ikSCsolver'.
+        joint_display (str): Joint draw style: 'bone', 'multi' or 'none'.
+        zero (bool): Creates the zero groups.
+        ofs (bool): Creates the offset groups.
+        obj (bool): Creates the joints.
+        mtx (bool): Creates the mtx nodes.
+        suffix (str): Joint name suffix.
+        syntax_list (list[str] | None): Naming syntax passed to the namer.
+        last (bool): If True the last joint gets the 'end' index.
+        keep_rotation (bool): Moves the rotation from each top to its joint (see Base).
+        **kwargs: Passed to cmds.ikHandle.
+    """
     def __init__(self,
                  name,
                  matrices,

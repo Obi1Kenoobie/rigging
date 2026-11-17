@@ -7,7 +7,48 @@ from rigging.utils.space import add_space
 
 
 class Control(Base):
-    def __init__(self, 
+    """Base hierarchy whose obj is an animation control: locked channels and a nurbs curve shape.
+
+    Exposes ctrl (the control node, same as obj), control (self), shape and, with pivot_ctrl, pivot_shape
+    on top of the Base attributes.
+
+    Args:
+        name (str): Base name, completed by the naming convention.
+        matrix (om.MMatrix | list[float]): Matrix applied to top.
+        parent (str | None): Parent of top.
+        zero (bool): Creates the zero group.
+        spc (bool): Creates the space group, forced on when space_drivers are given.
+        ofs (bool): Creates the offset group.
+        obj (bool): Creates the control node.
+        mtx (bool): Creates an mtx node under the control.
+        mtx_type (str): Node type of the mtx node.
+        syntax_list (list[str] | None): Naming syntax passed to the namer.
+        add_to_tags (str | list[str] | None): Tags added to the node names.
+        suffix (str): Name suffix.
+        obj_type (str): Node type of the control.
+        offset_matrix (bool): Matrix goes into top offsetParentMatrix (see Base).
+        last (bool): If True the name gets the 'end' index.
+        keep_rotation (bool): Moves the rotation from top to the control (see Base).
+        shape_type (str): Shape file name of the control curve, eg. 'circle'.
+        lock_t (str): Translate axes to lock and hide, eg. 'xyz'.
+        lock_r (str): Rotate axes to lock and hide, rotate order is shown in the channel box unless 'xyz'.
+        lock_s (str): Scale axes to lock and hide.
+        size (float): Shape size.
+        shape_up (str): Shape up axis, eg. '+y'.
+        shape_aim (str): Shape aim axis, eg. '+x'.
+        shape_offset (list[float]): Shape offset.
+        line_width (float): Shape line width.
+        color (str | None): Shape color name.
+        rgb_color (list[float] | None): Shape rgb color.
+        space_names (list[str] | None): Space attribute names, defaults to space_drivers.
+        space_drivers (list[str] | None): Space drivers added on spc, attributes on the control.
+        split_channels (bool): Separate translate and rotate space attributes.
+        orient_only (bool): Spaces drive rotation only.
+        pivot_ctrl (bool): Adds a pivot control (magenta 'joint' shape) driving the control rotate/scale
+            pivots, shown by a 'pivotCtrl' switch on the control.
+        mirror_axis (str | None): Axis whose top scale is set to -1, for behavior mirrored controls.
+    """
+    def __init__(self,
                  name, 
                  matrix,
                  parent=None, 
@@ -39,9 +80,10 @@ class Control(Base):
                  space_drivers=None,
                  split_channels=False,
                  orient_only=False,
-                 pivot_ctrl=False):
+                 pivot_ctrl=False,
+                 mirror_axis=None):
 
-        super(Control, self).__init__(name, 
+        super(Control, self).__init__(name,
                                       matrix,
                                       parent=parent, 
                                       zero=zero,
@@ -61,8 +103,9 @@ class Control(Base):
                                       space_names=space_names,
                                       space_drivers=space_drivers,
                                       split_channels=split_channels,
-                                      orient_only=orient_only)
-        
+                                      orient_only=orient_only,
+                                      mirror_axis=mirror_axis)
+
         self.ctrl = self.obj
         self.control = self.base
         attribute.lock_srt(self.ctrl, translate=lock_t, rotate=lock_r, scale=lock_s, visibility=True)
@@ -95,6 +138,45 @@ class Control(Base):
             
 
 class ControlChain(BaseChain):
+    """BaseChain whose objs are animation controls: locked channels and a nurbs curve shape each.
+
+    Exposes ctrls (control node names, same as objs), controls (the Base objects) and shapes on top of the
+    BaseChain attributes. Pivot controls only get the pvt transforms, no switch or shape.
+
+    Args:
+        name (str): Base name, chain indices are added per element.
+        matrices (list[om.MMatrix]): One matrix per control.
+        parent (str | None): Parent of the first element top.
+        zero (bool): Creates the zero groups.
+        spc (bool): Creates the space groups.
+        ofs (bool): Creates the offset groups.
+        obj (bool): Creates the control nodes.
+        mtx (bool): Creates the mtx nodes.
+        mtx_type (str): Node type of the mtx nodes.
+        syntax_list (list[str] | None): Naming syntax passed to the namer.
+        add_to_tags (str | list[str] | None): Tags added to the node names.
+        suffix (str): Name suffix.
+        obj_type (str): Node type of the controls.
+        offset_matrix (bool): Matrices go into the tops offsetParentMatrix (see Base).
+        last (bool): If True the last control gets the 'end' index.
+        keep_rotation (bool): Moves the rotation from each top to its control (see Base).
+        shape_type (str): Shape file name of the control curves, eg. 'circle'.
+        lock_t (str): Translate axes to lock and hide, eg. 'xyz'.
+        lock_r (str): Rotate axes to lock and hide, rotate order is shown in the channel box unless 'xyz'.
+        lock_s (str): Scale axes to lock and hide.
+        size (float): Shape size.
+        shape_up (str): Shape up axis, eg. '+y'.
+        shape_aim (str): Shape aim axis, eg. '+x'.
+        shape_offset (list[float]): Shape offset.
+        line_width (float): Shape line width.
+        color (str | None): Shape color name.
+        rgb_color (list[float] | None): Shape rgb color.
+        space_names (list[str] | None): Space attribute names, defaults to space_drivers.
+        space_drivers (list[str] | None): Space drivers, added on the first control only.
+        split_channels (bool): Separate translate and rotate space attributes.
+        orient_only (bool): Spaces drive rotation only.
+        pivot_ctrl (bool): Creates the pvt transforms driving the controls rotate/scale pivots.
+    """
     def __init__(self,
                  name,
                  matrices,

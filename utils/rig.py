@@ -4,7 +4,7 @@ import maya.cmds as cmds
 import maya.api.OpenMaya as om
 
 from rigging.parts.control import Control
-from rigging.utils import common, math, attribute, connect, name, globals
+from rigging.utils import common, math, attribute, connect, name, globals, skeleton
 
 
 logger = logging.getLogger(__name__)
@@ -27,8 +27,30 @@ class Rig(object):
     """
 
     def __init__(self, asset_name, matrix=om.MMatrix(), shape_up='+y', shape_aim='+z', rig_type='anim', rig=True, extras=True, geo=True, skeleton=True, spaces=True,
-                 lods=['proxy', 'anim', 'render'], ikfk=None, global_ctrl='global', main_ctrl='body_offset_tmp', 
-                 root_ctrl='root'):
+                 lods=['proxy', 'anim', 'render'], ikfk=None, global_ctrl='global', main_ctrl='body_offset_tmp',
+                 root_ctrl='root', root_joint='root'):
+        """Builds the rig: base hierarchy, build(), temporary input replacement, modules finalize(), post_build(),
+        attach_skeleton(), control sets and clean_up().
+
+        Args:
+            asset_name (str): Asset name (eg. chHuman, vhCar, ppProp).
+            matrix (om.MMatrix): Matrix of the global, main and root controls.
+            shape_up (str): Up axis of the default control shapes (eg. '+y').
+            shape_aim (str): Aim axis of the default control shapes (eg. '+z').
+            rig_type (str): Type of rig (eg. anim, cfx, muscle, skin), used in the top group name.
+            rig (bool): If True creates the rig group.
+            extras (bool): If True creates the extras group.
+            geo (bool): If True creates the geo group with LOD groups.
+            skeleton (bool): If True creates the skeleton group.
+            spaces (bool): If True creates the spaces group.
+            lods (list[str]): Level of detail groups (created only if geo is True).
+            ikfk (list[str] | None): IKFK switch attributes to add to the global control.
+            global_ctrl (str): Global control base name.
+            main_ctrl (str): Main control base name.
+            root_ctrl (str): Root control base name.
+            root_joint (str | None): Skeleton root joint name (any namespace) driven by the root control
+                when it's in the scene and no module binds it, None to skip it.
+        """
         # main rig object variables.
         self.asset_name = asset_name
         self.global_matrix = matrix
@@ -56,6 +78,10 @@ class Rig(object):
         self.rig_controls = []
         self.rig_modules_ctrl_sets=[]
         self.ikfk = ikfk
+        # skeleton joints driven by the modules and the root control (see attach_skeleton())
+        self.root_joint = root_joint
+        self.bind_pose = {}
+        self.missing_joints = []
         
         # creating rig structure.
         self._build_rig_structure()
@@ -69,10 +95,17 @@ class Rig(object):
         logger.info('--------REPLACING TEMPORARY INPUTS-------')
         replace_temporary_inputs()
 
+        # modules work needing every other module built
+        for module in self.rig_modules:
+            module.finalize()
+
         # anything that needs to be done after building the rig goes here.
         logger.info('--------POST BUILD START-------')
         self.post_build()
         logger.info('--------POST BUILD END-------')
+
+        logger.info('--------ATTACHING SKELETON-------')
+        self.attach_skeleton()
 
         # parenting modules control sets under main control set.
         for module in self.rig_modules:
@@ -91,6 +124,10 @@ class Rig(object):
         """
 
         self.top_group = cmds.createNode('transform', name='{}{}Rig'.format(self.asset_name, self.rig_type.capitalize()))
+        # read by the rig picker (rigging.picker.data.find_rigs) to load the asset picker
+        for attr, value in (('rigAsset', self.asset_name), ('rigType', self.rig_type)):
+            attribute.add_string_attribute(self.top_group, attr)
+            cmds.setAttr('{}.{}'.format(self.top_group, attr), value, type='string', lock=True)
         
         # Default rig controls.
         self.global_ctrl = Control(self.global_ctrl,
@@ -195,6 +232,46 @@ class Rig(object):
         """ Method meant to be overriden by child class.
         """
         pass
+
+    def attach_skeleton(self):
+        """ Drives the modules bind joints (RigModule bind_joints) with parent and scale constraints, and the
+        root joint (root_joint) with the root control when it's in the scene and no module binds it.
+
+        The joints local pose is saved first in bind_pose ({joint uuid: values}, see skeleton.get_local_pose())
+        so it can be restored once the constraints are deleted. Joints missing from the scene are skipped
+        and listed in missing_joints.
+
+        Raises:
+            ValueError: A bind joint output doesn't exist, or a joint is bound by several modules.
+        """
+        bound = {}
+        for module in self.rig_modules:
+            for joint_name, output in module.bind_targets().items():
+                if joint_name in bound:
+                    raise ValueError('Joint "{}" is bound by {} and {}.'.format(joint_name, bound[joint_name], module.name))
+                bound[joint_name] = module.name
+                joint = skeleton.find_joint(joint_name)
+                if joint is None:
+                    self.missing_joints.append(joint_name)
+                    continue
+                self._bind(output, joint)
+        if self.missing_joints:
+            logger.warning('Bind joints not found: %s', ', '.join(self.missing_joints))
+
+        # optional: the root joint isn't required, several ones are skipped instead of failing the build
+        if self.root_joint and self.root_joint not in bound:
+            try:
+                joint = skeleton.find_joint(self.root_joint)
+            except ValueError as error:
+                logger.warning('Root joint not driven: %s', error)
+                joint = None
+            if joint is not None:
+                self._bind(self.root_ctrl.ctrl, joint)
+
+    def _bind(self, driver, joint):
+        """ Saves the joint local pose (bind_pose) and constrains it to driver. """
+        self.bind_pose[cmds.ls(joint, uuid=True)[0]] = skeleton.get_local_pose(joint)
+        skeleton.constrain(driver, joint)
 
 def replace_temporary_inputs():
     """ Reconnects the stored connections of temporary inputs (*_tmpinp) to their real input node

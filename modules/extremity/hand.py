@@ -81,17 +81,23 @@ class Hand(RigModule):
 
         self.module_ctrls.append(hand_fk_ctrl.ctrl)
 
-        # IK hand control
+        # IK hand control, behavior mirrored on the right side: the right guide axes are the left ones mirrored
+        # and negated (mirrored rotations only), turned 180 degrees around z with a -1 z scale its axes are the
+        # left ones mirrored, so translations mirror too (the constraints it drives keep their offset)
+        hand_ik_mtx = self.module_matrices['hand']
+        if self.side == 'r':
+            hand_ik_mtx = math.create_matrix(rotation=[0.0, 0.0, 180.0]) * hand_ik_mtx
         hand_ik_name = self.namer.create_name(add_to_tags='ik_tmp')
-        hand_ik_ctrl = Control(hand_ik_name, 
-                               self.module_matrices['hand'],
+        hand_ik_ctrl = Control(hand_ik_name,
+                               hand_ik_mtx,
                                parent=self.hierarchy['ik'],
                                lock_s='xyz',
                                shape_type='cube',
-                               size=8.0, 
+                               size=8.0,
                                line_width=3.0,
                                space_names=self.spaces.keys(),
-                               space_drivers=self.spaces.values())
+                               space_drivers=self.spaces.values(),
+                               mirror_axis='z' if self.side == 'r' else None)
         
         matrix_constraint(self.inputs['hand_ik'], hand_ik_ctrl.top, store=True)
         self.module_ctrls.append(hand_ik_ctrl.ctrl)

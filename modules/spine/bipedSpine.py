@@ -42,12 +42,11 @@ class BipedSpine(RigModule):
                                          **kwargs)
     
     def guide_spec(self, **guide_options):
-        # spine aims +y up the chain, +z faces forward, the end guide (chest top) gives spine_03 its aim
-        specs = chain(['pelvis', 'spine_01', 'spine_02', 'spine_03', 'spine_end'],
-                      [(0.0, 100.0, 0.0), (0.0, 108.0, -1.0), (0.0, 117.0, -2.0), (0.0, 128.0, -2.0), (0.0, 142.0, -3.0)],
-                      aim_axis='+y', up_axis='+z', up='+z', size=5.0)
-        specs[-1]['output'] = False
-        return specs
+        # free guides: the controls use the locators orientation (world aligned by default: +y up the chain,
+        # +z forward), rotating a guide rotates the ones above it
+        return chain(['pelvis', 'spine_01', 'spine_02', 'spine_03'],
+                     [(0.0, 100.0, 0.0), (0.0, 108.0, -1.0), (0.0, 117.0, -2.0), (0.0, 128.0, -2.0)],
+                     orient='free', size=5.0)
 
     def outputs(self):
         # rig-wide control names, other modules default inputs use them

@@ -5,6 +5,12 @@ from rigging.utils.api import get_mfn_mesh, get_dagpath
 
 
 def unlock_normals(dag_node, lock=False):
+    """Unlocks (or locks) the vertex normals of all vertices of a mesh.
+
+    Args:
+        dag_node (str): Mesh shape or its transform.
+        lock (bool): If True locks the normals instead.
+    """
     mfn_mesh = get_mfn_mesh(dag_node)
     vert_iter = om.MItMeshVertex(get_dagpath(dag_node))
     
@@ -20,5 +26,10 @@ def unlock_normals(dag_node, lock=False):
 
 
 def lock_normals(dag_node):
+    """Locks the vertex normals of all vertices of a mesh.
+
+    Args:
+        dag_node (str): Mesh shape or its transform.
+    """
     unlock_normals(dag_node, lock=True)
 

@@ -14,24 +14,57 @@ ROTATION_ORDER = {'xyz' : om.MEulerRotation.kXYZ,
 
 
 def get_matrix(dag_node, world=True):
+    """Gets the matrix of a dag node.
+
+    Args:
+        dag_node (str): Dag node to query.
+        world (bool): If True returns the world space matrix, otherwise the object space one.
+
+    Returns:
+        om.MMatrix: Dag node matrix.
+    """
     return om.MMatrix(cmds.xform(dag_node, query=True, matrix=True, worldSpace=world))
 
 
 def set_matrix(dag_node, matrix, world=True):
+    """Sets the matrix of a dag node through xform.
+
+    Args:
+        dag_node (str): Dag node to set.
+        matrix (om.MMatrix | om.MTransformationMatrix | list[float]): Matrix to apply, lists need 16 values.
+        world (bool): If True the matrix is applied in world space, otherwise in object space.
+    """
     if isinstance(matrix, om.MTransformationMatrix) or isinstance(matrix, om.MMatrix):
         cmds.xform(dag_node, matrix=matrix_to_list(matrix), worldSpace=world)
-    if isinstance(matrix, list) and len(list) == 16:
+    if isinstance(matrix, list) and len(matrix) == 16:
         cmds.xform(dag_node, matrix=matrix, worldSpace=world)
 
 
 def get_offset_parent_matrix(dag_node):
+    """Gets the offsetParentMatrix attribute value of a dag node.
+
+    Args:
+        dag_node (str): Dag node to query.
+
+    Returns:
+        om.MMatrix: Offset parent matrix.
+    """
     matrix_list = cmds.getAttr(dag_node + '.offsetParentMatrix')
     return to_mmatrix(matrix_list)
 
 
 def set_offset_parent_matrix(dag_node, matrix, world=False):
+    """Sets the offsetParentMatrix attribute of a dag node.
+
+    Args:
+        dag_node (str): Dag node to set.
+        matrix (om.MMatrix | om.MTransformationMatrix): Matrix to set.
+        world (bool): If True matrix is a world matrix, made relative to the dag node parent world matrix so
+            the node sits at it (with its own transforms at rest).
+    """
     if world:
-        matrix = offset_matrix(get_matrix(dag_node), matrix)
+        parent_matrix = om.MMatrix(cmds.getAttr(dag_node + '.parentMatrix[0]'))
+        matrix = offset_matrix(parent_matrix, to_mmatrix(matrix))
     matrix = matrix_to_list(matrix)
     cmds.setAttr(dag_node + '.offsetParentMatrix', matrix, type='matrix')
 
@@ -279,28 +312,61 @@ def lerp_generator(start, end, num=10):
 
 
 def matrix_to_list(matrix):
+    """Converts a matrix to a flat list of 16 floats.
+
+    Args:
+        matrix (om.MMatrix | om.MTransformationMatrix | list[float]): Matrix to convert, lists need 16 values.
+
+    Returns:
+        list[float]: Matrix values, None if the type is not supported.
+    """
     if isinstance(matrix, om.MTransformationMatrix):
         return [value for value in matrix.asMatrix()]
     if isinstance(matrix, om.MMatrix):
         return [value for value in matrix]
-    if isinstance(matrix, list) and len(list) == 16:
+    if isinstance(matrix, list) and len(matrix) == 16:
         return matrix
 
 
 def offset_matrix(source, target):
+    """Gets the target matrix relative to the source matrix (target * source.inverse()).
+
+    Args:
+        source (om.MMatrix): Reference matrix, eg. a parent world matrix.
+        target (om.MMatrix): Matrix to express relative to source.
+
+    Returns:
+        om.MMatrix: Offset matrix.
+    """
     return target * source.inverse()
 
 
 def to_tmatrix(matrix):
+    """Converts a matrix to an om.MTransformationMatrix.
+
+    Args:
+        matrix (om.MMatrix | om.MTransformationMatrix | list[float]): Matrix to convert, lists need 16 values.
+
+    Returns:
+        om.MTransformationMatrix: Transformation matrix, None if the type is not supported.
+    """
     if isinstance(matrix, om.MTransformationMatrix):
         return matrix
     if isinstance(matrix, om.MMatrix):
         return om.MTransformationMatrix(matrix)
-    if isinstance(matrix, list) and len(list) == 16:
+    if isinstance(matrix, list) and len(matrix) == 16:
         return om.MTransformationMatrix(to_mmatrix(matrix))
 
 
 def to_mmatrix(matrix):
+    """Converts a matrix to an om.MMatrix.
+
+    Args:
+        matrix (om.MMatrix | om.MTransformationMatrix | list[float]): Matrix to convert, lists need 16 values.
+
+    Returns:
+        om.MMatrix: Matrix, None if the type is not supported.
+    """
     if isinstance(matrix, om.MTransformationMatrix):
         return matrix.asMatrix()
     if isinstance(matrix, om.MMatrix):
@@ -310,10 +376,27 @@ def to_mmatrix(matrix):
 
 
 def to_mvector(float_list):
+    """Converts a sequence of three floats to an om.MVector.
+
+    Args:
+        float_list (list[float]): X, Y, Z values.
+
+    Returns:
+        om.MVector: Vector.
+    """
     return om.MVector(float_list)
 
 
 def to_eulerrotation(rotation, rotation_order='xyz'):
+    """Converts rotation values in degrees to an om.MEulerRotation.
+
+    Args:
+        rotation (list[float]): X, Y, Z rotation in degrees.
+        rotation_order (str): Rotation order, a ROTATION_ORDER key (eg. 'xyz').
+
+    Returns:
+        om.MEulerRotation: Euler rotation (radians).
+    """
     rotate_order = ROTATION_ORDER[rotation_order]
     x = om.MAngle(rotation[0], om.MAngle.kDegrees).asRadians()
     y = om.MAngle(rotation[1], om.MAngle.kDegrees).asRadians()
@@ -323,6 +406,17 @@ def to_eulerrotation(rotation, rotation_order='xyz'):
 
 
 def create_matrix(translation=[0, 0, 0], rotation=[0, 0, 0], scale=[1, 1, 1], rotation_order='xyz'):
+    """Creates a matrix from translation, rotation and scale values.
+
+    Args:
+        translation (list[float] | om.MVector): Translation.
+        rotation (list[float]): Rotation in degrees.
+        scale (list[float] | om.MVector): Scale.
+        rotation_order (str): Rotation order, a ROTATION_ORDER key (eg. 'xyz').
+
+    Returns:
+        om.MMatrix: Composed matrix.
+    """
     tmatrix = om.MTransformationMatrix()
     translation = to_mvector(translation)
     rotation = to_eulerrotation(rotation, rotation_order=rotation_order)
@@ -335,6 +429,15 @@ def create_matrix(translation=[0, 0, 0], rotation=[0, 0, 0], scale=[1, 1, 1], ro
 
 
 def matrix_components(matrix, rotation_order='xyz'):
+    """Decomposes a matrix into translation, rotation and scale.
+
+    Args:
+        matrix (om.MMatrix | om.MTransformationMatrix): Matrix to decompose.
+        rotation_order (str): Rotation order used for the rotation values, a ROTATION_ORDER key.
+
+    Returns:
+        Data: Object with translation, rotation (degrees) and scale attributes, all om.MVector.
+    """
     data = Data()
     tmatrix = to_tmatrix(matrix)
     data.translation = to_mvector(tmatrix.translation(om.MSpace.kWorld))
@@ -347,6 +450,15 @@ def matrix_components(matrix, rotation_order='xyz'):
 
 
 def rotation_from_matrix(matrix, rotation_order='xyz'):
+    """Gets the euler rotation of a matrix in degrees.
+
+    Args:
+        matrix (om.MMatrix | om.MTransformationMatrix): Matrix to query.
+        rotation_order (str): Rotation order of the result, a ROTATION_ORDER key (eg. 'xyz').
+
+    Returns:
+        list[float]: X, Y, Z rotation in degrees.
+    """
     tmatrix = to_tmatrix(matrix)
     euler = tmatrix.rotation()
     euler.reorderIt(ROTATION_ORDER[rotation_order])
@@ -357,10 +469,26 @@ def rotation_from_matrix(matrix, rotation_order='xyz'):
 
 
 def translation_from_matrix(matrix):
+    """Gets the translation of a matrix (elements 12-14).
+
+    Args:
+        matrix (om.MMatrix | list[float]): Matrix to query.
+
+    Returns:
+        om.MVector: Translation.
+    """
     return om.MVector(matrix[-4], matrix[-3], matrix[-2])
 
 
 def get_translation_matrix(translation):
+    """Creates an identity matrix with the given translation.
+
+    Args:
+        translation (list[float] | om.MVector): X, Y, Z translation.
+
+    Returns:
+        om.MMatrix: Translation matrix.
+    """
     matrix = om.MMatrix()
     matrix[-4] = translation[0]
     matrix[-3] = translation[1]
@@ -369,26 +497,71 @@ def get_translation_matrix(translation):
 
 
 def get_rotation_matrix(rotation, rotation_order='xyz'):
+    """Creates a rotation only matrix.
+
+    Args:
+        rotation (list[float]): X, Y, Z rotation in degrees.
+        rotation_order (str): Rotation order, a ROTATION_ORDER key (eg. 'xyz').
+
+    Returns:
+        om.MMatrix: Rotation matrix.
+    """
     euler = to_eulerrotation(rotation, rotation_order=rotation_order)
     return euler.asMatrix()
 
 
 def get_position_matrix(dag_node, world=True):
+    """Gets a matrix holding only the translation of a dag node (no rotation or scale).
+
+    Args:
+        dag_node (str): Dag node to query.
+        world (bool): If True uses the world space matrix, otherwise the object space one.
+
+    Returns:
+        om.MMatrix: Translation only matrix.
+    """
     matrix = get_matrix(dag_node, world=world)
     return create_matrix(translation=translation_from_matrix(matrix))
 
 
 def get_position_vector(dag_node, world=True):
+    """Gets the translation of a dag node.
+
+    Args:
+        dag_node (str): Dag node to query.
+        world (bool): If True uses the world space matrix, otherwise the object space one.
+
+    Returns:
+        om.MVector: Position.
+    """
     matrix = get_matrix(dag_node, world=world)
     return translation_from_matrix(matrix)
 
 
 def get_vector_between(start_matrix, end_matrix):
+    """Gets the vector going from the start matrix position to the end matrix position.
+
+    Args:
+        start_matrix (om.MMatrix): Start matrix.
+        end_matrix (om.MMatrix): End matrix.
+
+    Returns:
+        om.MVector: End translation minus start translation.
+    """
     return translation_from_matrix(end_matrix) - translation_from_matrix(start_matrix)
 
 
 def get_vector_between_dags(start_dag, end_dag):
-    return get_vector_between(get_matrix(end_dag), get_matrix(start_dag))
+    """Gets the vector between the world positions of two dag nodes.
+
+    Args:
+        start_dag (str): Start dag node.
+        end_dag (str): End dag node.
+
+    Returns:
+        om.MVector: End world position minus start world position.
+    """
+    return get_vector_between(get_matrix(start_dag), get_matrix(end_dag))
 
 
 def rotate_position(position, aim_axis, up_axis):

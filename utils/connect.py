@@ -8,20 +8,56 @@ from rigging.utils.attribute import set_attribute_dict
 
 
 def connect(source, destination, attr='srt', axis='xyz', store=False):
+    """Directly connects transform channels of source to destination (forced).
+
+    Args:
+        source (str): Source transform.
+        destination (str): Destination transform.
+        attr (str): Channels to connect, any of 's', 'r', 't'.
+        axis (str): Axes to connect, any of 'x', 'y', 'z'.
+        store (bool): Unused, kept for a consistent signature.
+    """
     for at in attr:
         for ax in axis:
             cmds.connectAttr(source + '.{}{}'.format(at, ax), destination + '.{}{}'.format(at, ax), f=True)
 
 
 def connect_rotateorder(source, destination, store=False):
+    """Connects rotateOrder of source to destination (forced).
+
+    Args:
+        source (str): Source transform.
+        destination (str): Destination transform.
+        store (bool): Unused, kept for a consistent signature.
+    """
     cmds.connectAttr(source + '.rotateOrder', destination + '.rotateOrder', f=True)
 
 
 def connect_visibility(source_attr, destination, store=False):
+    """Connects source_attr to the visibility of destination (forced).
+
+    Args:
+        source_attr (str): Source plug, eg. 'node.attribute'.
+        destination (str): Node whose visibility is driven.
+        store (bool): Unused, kept for a consistent signature.
+    """
     cmds.connectAttr(source_attr, destination + '.v', f=True)
 
 
 def matrix_constraint(driver, driven, snap=False, attr='srt', store=False):
+    """Constrains driven to driver with multMatrix/decomposeMatrix nodes.
+
+    driver worldMatrix is multiplied by driven parentInverseMatrix and decomposed into driven channels,
+    using the driven rotate order. For joints the jointOrient is removed from the rotation.
+
+    Args:
+        driver (str): Driver transform.
+        driven (str): Driven transform or joint.
+        snap (bool): If False the current offset between driver and driven is kept, else driven snaps to driver.
+        attr (str): Channels to drive, any of 's', 'r', 't'.
+        store (bool): If True stores the connection dictionary (conn_dict) on the driver so it can be rebuilt
+            with rebuild_connection (see rig.replace_temporary_inputs).
+    """
     # dictionary used to store connection information
     conn_dict = {'type' : 'matrix_constraint',
                  'attributes' : [driver, driven, snap, attr, store],
@@ -80,6 +116,26 @@ def matrix_constraint(driver, driven, snap=False, attr='srt', store=False):
 
 
 def aim_matrix_constraint(aim_obj, dag_node, up_obj=None, aim='+x', up='+y', skip_rotate='', use_up_obj=False, snap=True, store=False):
+    """Aims the rotation of dag_node at aim_obj with an aimMatrix node.
+
+    Only rotation is driven (decomposed through multMatrix/decomposeMatrix into dag_node parent space).
+
+    Args:
+        aim_obj (str): Aim target, the driver.
+        dag_node (str): Driven transform.
+        up_obj (str | None): Up object, used only with use_up_obj.
+        aim (str): Aim axis of dag_node, eg. '+x' (globals.AXIS_STR_TO_VEC key).
+        up (str): Up axis of dag_node, eg. '+y'.
+        skip_rotate (str): Rotate axes not to connect, eg. 'xz'.
+        use_up_obj (bool): If True up aims at up_obj, otherwise the up axis is aligned to the fixed vector
+            globals.AXIS_PREV[up] (secondary align mode).
+        snap (bool): If False the current offset is kept, else dag_node snaps to the aim result.
+        store (bool): If True stores the connection dictionary (conn_dict) on aim_obj so it can be rebuilt
+            with rebuild_connection (see rig.replace_temporary_inputs).
+
+    Returns:
+        str: aimMatrix node.
+    """
     # dictionary used to store connection information.
     # attributes follow the function signature and the driver (aim_obj) comes first,
     # as replace_temporary_inputs expects the dictionary on the driver and swaps attributes[0]
@@ -134,6 +190,18 @@ def aim_matrix_constraint(aim_obj, dag_node, up_obj=None, aim='+x', up='+y', ski
     return aim_node
 
 def sdk(driver_attr, driver_values, driven_attr, driven_values, interpolation='linear', store=False):
+    """Creates set driven keys, one per driver/driven value pair.
+
+    Nothing is created if the value lists are empty or of different length.
+
+    Args:
+        driver_attr (str): Driver plug, eg. 'node.attribute'.
+        driver_values (list[float]): Driver values.
+        driven_attr (str): Driven plug.
+        driven_values (list[float]): Driven values, matching driver_values.
+        interpolation (str): In and out tangent type, eg. 'linear', 'spline'.
+        store (bool): Unused, kept for a consistent signature.
+    """
     if driver_values and driven_values and len(driver_values) == len(driven_values):
         for i in range(len(driven_values)):
             cmds.setDrivenKeyframe(driven_attr,
@@ -145,6 +213,19 @@ def sdk(driver_attr, driver_values, driven_attr, driven_values, interpolation='l
 
 
 def connect_decompose(driver_matrix, driven, attr='srt', axis='xyz', store=False, **kwargs):
+    """Decomposes a matrix plug into the channels of driven.
+
+    Args:
+        driver_matrix (str): Matrix plug, eg. 'node.worldMatrix[0]'.
+        driven (str): Driven transform, also used to name the decomposeMatrix.
+        attr (str): Channels to connect, any of 's', 'r', 't'.
+        axis (str): Axes to connect, any of 'x', 'y', 'z'.
+        store (bool): Unused, kept for a consistent signature.
+        **kwargs: Passed to common.create_node, eg. add_to_tags.
+
+    Returns:
+        str: decomposeMatrix node.
+    """
     decompose_node = common.create_node('decomposeMatrix', name=driven, **kwargs)
     cmds.connectAttr(driver_matrix, '{}.inputMatrix'.format(decompose_node))
     output_attr_dict = {'s' : 'outputScale',
@@ -160,6 +241,28 @@ def connect_decompose(driver_matrix, driven, attr='srt', axis='xyz', store=False
 
 def constraint(driver, driven, snap=False, skip_translate='', skip_rotate='', skip_scale='', aim_vector=[1.0, 0.0, 0.0], 
                up_vector=[0.0, 1.0, 0.0], world_up_object=None, world_up_type='', world_up_vector=[0.0, 1.0, 0.0], type='parentConstraint', store=False):
+    """Creates a Maya constraint of the given type, named after driven.
+
+    Args:
+        driver (str): Driver node.
+        driven (str): Driven node.
+        snap (bool): If False the offset is maintained (maintainOffset), not used by poleVectorConstraint.
+        skip_translate (str): Translate axes to skip, eg. 'xz' (parent and point constraints).
+        skip_rotate (str): Rotate axes to skip (parent, orient and aim constraints).
+        skip_scale (str): Scale axes to skip (scale constraint).
+        aim_vector (list[float]): Aim vector (aim constraint).
+        up_vector (list[float]): Up vector (aim constraint).
+        world_up_object (str | None): World up object (aim constraint).
+        world_up_type (str): World up type (aim constraint), Maya's default ('vector') when empty.
+        world_up_vector (list[float]): World up vector (aim constraint).
+        type (str): One of 'parentConstraint', 'orientConstraint', 'pointConstraint', 'scaleConstraint',
+            'poleVectorConstraint', 'aimConstraint'.
+        store (bool): If True stores the connection dictionary (conn_dict) on the driver so it can be rebuilt
+            with rebuild_connection (see rig.replace_temporary_inputs).
+
+    Returns:
+        str: Constraint node.
+    """
     # dictionary used to store connection information
     conn_dict = {'type' : 'constraint',
                  'attributes' : [driver, driven, snap, skip_translate, skip_rotate, skip_scale, aim_vector,
@@ -202,16 +305,19 @@ def constraint(driver, driven, snap=False, skip_translate='', skip_rotate='', sk
                                                     name=name)
 
     if type == 'aimConstraint':
+       # world up type and object only when given, Maya refuses an empty type
+       world_up = {'worldUpType': world_up_type or 'vector'}
+       if world_up_object:
+           world_up['worldUpObject'] = world_up_object
        constraint_node = cmds.aimConstraint(driver, 
                                             driven , 
                                             aimVector=aim_vector, 
                                             maintainOffset=not snap, 
                                             name=name, 
-                                            skip=skip_rotate.split(), 
+                                            skip=list(skip_rotate), 
                                             upVector=up_vector, 
-                                            worldUpObject=world_up_object, 
-                                            worldUpType=world_up_type, 
-                                            worldUpVector=world_up_vector)
+                                            worldUpVector=world_up_vector,
+                                            **world_up)
 
     conn_dict['nodes'] = [constraint_node[0]]
     if store:
@@ -233,6 +339,19 @@ def constraint(driver, driven, snap=False, skip_translate='', skip_rotate='', sk
 
 
 def rebuild_connection(conn_dict, isStorable=True):
+    """Deletes the nodes of a stored connection and recreates it from its stored arguments.
+
+    Used by rig.replace_temporary_inputs, which swaps conn_dict['attributes'][0] for the real driver first.
+    Handles 'matrix_constraint', 'aim_matrix_constraint' (including the legacy 8 argument layout) and
+    'constraint' types.
+
+    Args:
+        conn_dict (dict): Connection dictionary stored by a connect function with store=True.
+        isStorable (bool): Passed as store to the rebuilt connection.
+
+    Returns:
+        str | None: Return value of the rebuilding function (None for matrix_constraint or unknown types).
+    """
     # deleting old nodes
     for node in conn_dict['nodes']:
         if cmds.objExists(node):

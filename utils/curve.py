@@ -141,3 +141,34 @@ def lerp_curve(curve, num=10):
     lerp_length = lerp(0, length, num=num)
     lerp_param = [get_param_at_length(curve, l) for l in lerp_length]
     return [get_point_at_param(curve, param) for param in lerp_param]
+
+
+def create_template_line(name, drivers, parent=None, add_to_tags='line'):
+    """ Creates a templated (unselectable, grey) linear curve whose cvs follow the drivers world position,
+    eg. a line from an elbow to its pole vector control.
+
+    Args:
+        name (str): Base name, completed with add_to_tags and the 'crv' suffix.
+        drivers (list[str]): Transforms (or joints) the cvs follow, in order.
+        parent (str | None): Curve parent, its visibility hides the line (the curve ignores its transform).
+        add_to_tags (str | list[str] | None): Additional tags.
+
+    Returns:
+        str: Curve transform.
+    """
+    from rigging.utils.common import create_node
+
+    curve = create(name, [[0.0, 0.0, 0.0]] * len(drivers), degree=1, add_to_tags=add_to_tags)
+    if parent:
+        curve = cmds.parent(curve, parent)[0]
+    cmds.setAttr(curve + '.inheritsTransform', False)
+    for attr in ('t', 'r', 's'):
+        cmds.setAttr('{}.{}'.format(curve, attr), lock=True)
+    shape = cmds.listRelatives(curve, shapes=True, fullPath=True)[0]
+    for i, driver in enumerate(drivers):
+        decompose = create_node('decomposeMatrix', curve, add_to_tags=str(i))
+        cmds.connectAttr(driver + '.worldMatrix[0]', decompose + '.inputMatrix')
+        cmds.connectAttr(decompose + '.outputTranslate', '{}.controlPoints[{}]'.format(shape, i))
+    cmds.setAttr(shape + '.overrideEnabled', True)
+    cmds.setAttr(shape + '.overrideDisplayType', 1)
+    return curve

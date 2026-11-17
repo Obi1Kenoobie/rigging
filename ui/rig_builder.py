@@ -56,7 +56,6 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     border: 1px solid #555; border-radius: 4px; padding: 3px 6px;
 }
 QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover { border-color: #888; }
-QLineEdit[status="missing"], QLineEdit[status="guide"], QLineEdit[status="empty"] { border-color: #d08a2a; color: #e0a040; }
 QToolButton {
     background-color: #4a4a4a; color: #dddddd; border: 1px solid #666; border-radius: 4px; padding: 0px 2px;
 }
@@ -176,6 +175,10 @@ class DriverCatalog(QtCore.QObject):
         return builder.driver_status(value, self.providers)
 
 
+# driver fields whose node nothing creates (see DriverField.update_status())
+FLAGGED_STATUSES = ('missing', 'guide', 'empty')
+FLAGGED_STYLE = 'QLineEdit { border-color: #d08a2a; color: #e0a040; }'
+
 DRIVER_STATUS_TIPS = {
     'module': 'Created by {}.',
     'scene': 'Existing scene node, no module creates it.',
@@ -191,11 +194,13 @@ class DriverField(QtWidgets.QWidget):
     Args:
         catalog (DriverCatalog | None): Completion and dropdown drivers.
         validate (bool): Flags drivers nothing creates (needs a catalog).
+        strip_namespace (bool): Picks the selected node name without its namespace.
     """
-    def __init__(self, value='', catalog=None, validate=False, parent=None):
+    def __init__(self, value='', catalog=None, validate=False, strip_namespace=False, parent=None):
         super(DriverField, self).__init__(parent)
         self.catalog = catalog
         self.validate = validate and catalog is not None
+        self.strip_namespace = strip_namespace
         self.line_edit = QtWidgets.QLineEdit(value or '')
         self.menu_button = None
         if catalog is not None:
@@ -262,14 +267,14 @@ class DriverField(QtWidgets.QWidget):
         self.line_edit.setToolTip(DRIVER_STATUS_TIPS.get(status, '').format(', '.join(owners) or 'the rig'))
         if self.line_edit.property('status') != status:
             self.line_edit.setProperty('status', status)
-            # dynamic property selectors need a re-polish
-            self.line_edit.style().unpolish(self.line_edit)
-            self.line_edit.style().polish(self.line_edit)
+            # styled through the field's own stylesheet: re-polishing with style() would hand PySide a wrapper
+            # of Maya's shared QProxyStyle, which gets deleted with the wrapper
+            self.line_edit.setStyleSheet(FLAGGED_STYLE if status in FLAGGED_STATUSES else '')
 
     def pick(self):
         selection = cmds.ls(selection=True)
         if selection:
-            self.line_edit.setText(selection[0])
+            self.line_edit.setText(selection[0].rpartition(':')[2] if self.strip_namespace else selection[0])
 
     def value(self):
         return self.line_edit.text().strip()
@@ -366,19 +371,81 @@ class JsonField(QtWidgets.QLineEdit):
         self.setText('' if value is None else json.dumps(value))
 
 
+class OutputChoice(QtWidgets.QComboBox):
+    """ Editable dropdown of module output labels, refreshed from choices() each time it opens (the outputs
+    follow the module options being edited). A label that isn't an output is flagged.
+
+    Args:
+        choices (callable): Returns {output label: node name}.
+    """
+    def __init__(self, value='', choices=None, parent=None):
+        super(OutputChoice, self).__init__(parent)
+        self.choices = choices
+        self.setEditable(True)
+        self.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
+        self._outputs = {}
+        self.refresh()
+        self.setEditText(value or '')
+        self.lineEdit().textChanged.connect(self.update_status)
+        self.update_status()
+
+    def refresh(self):
+        """ Reloads the output labels, keeping the text. """
+        text = self.currentText()
+        try:
+            self._outputs = dict(self.choices() if self.choices else {})
+        except Exception:
+            logger.exception('Rig builder: could not read the module outputs')
+            self._outputs = {}
+        self.blockSignals(True)
+        self.clear()
+        for label, node in self._outputs.items():
+            self.addItem(label)
+            self.setItemData(self.count() - 1, node, QtCore.Qt.ToolTipRole)
+        self.setEditText(text)
+        self.blockSignals(False)
+
+    def showPopup(self):
+        self.refresh()
+        super(OutputChoice, self).showPopup()
+
+    def update_status(self):
+        text = self.currentText().strip()
+        flagged = bool(text) and bool(self._outputs) and text not in self._outputs
+        self.lineEdit().setStyleSheet(FLAGGED_STYLE if flagged else '')
+        self.setToolTip('Not an output of the module.' if flagged else self._outputs.get(text, ''))
+
+    def value(self):
+        return self.currentText().strip()
+
+
 class DictEditor(QtWidgets.QWidget):
     """ Ordered {name: driver} editor used for inputs and spaces. Row order is kept (eg. Limb uses the
-    last space for the pole vector only). """
-    edited = QtCore.Signal()
+    last space for the pole vector only).
 
-    def __init__(self, value=None, catalog=None, validate=False, parent=None):
+    Args:
+        key_choices (callable | None): Returns {label: node}, the name column is then a dropdown of these
+            labels (see OutputChoice), eg. the module outputs for bind joints.
+    """
+    edited = QtCore.Signal()
+    # name column widths set by the user (dragging the header), by headers, kept for the session
+    _key_widths = {}
+
+    def __init__(self, value=None, catalog=None, validate=False, headers=('Name', 'Driver'), strip_namespace=False,
+                 key_choices=None, parent=None):
         super(DictEditor, self).__init__(parent)
         self.catalog = catalog
         self.validate = validate
+        self.strip_namespace = strip_namespace
+        self.key_choices = key_choices
+        self.headers = tuple(headers)
+        self._fitting = False
         self.table = QtWidgets.QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(['Name', 'Driver'])
-        self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        self.table.setHorizontalHeaderLabels(list(headers))
+        # the name column is resized by dragging the header divider, it starts wide enough for its names
+        self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().sectionResized.connect(self._key_column_resized)
         self.table.verticalHeader().setVisible(False)
         # rows tall enough for the styled driver fields
         self.table.verticalHeader().setDefaultSectionSize(32)
@@ -391,7 +458,7 @@ class DictEditor(QtWidgets.QWidget):
         down_button = QtWidgets.QPushButton('Down')
         for button in (add_button, remove_button, up_button, down_button):
             button.setFixedWidth(52)
-        add_button.clicked.connect(lambda: self.add_row('', ''))
+        add_button.clicked.connect(lambda: self.add_row(self._next_key(), ''))
         remove_button.clicked.connect(self.remove_row)
         up_button.clicked.connect(lambda: self.move_row(-1))
         down_button.clicked.connect(lambda: self.move_row(1))
@@ -407,11 +474,27 @@ class DictEditor(QtWidgets.QWidget):
         layout.addLayout(buttons)
         self.set_value(value or {})
 
+    def _next_key(self):
+        """ The first choice not used by a row yet ('' without choices). """
+        if self.key_choices is None:
+            return ''
+        try:
+            labels = list(self.key_choices())
+        except Exception:
+            return ''
+        used = {key for key, _ in self._rows()}
+        return next((label for label in labels if label not in used), '')
+
     def add_row(self, key, driver):
         row = self.table.rowCount()
         self.table.insertRow(row)
-        self.table.setItem(row, 0, QtWidgets.QTableWidgetItem(key))
-        field = DriverField(driver, self.catalog, validate=self.validate)
+        if self.key_choices is not None:
+            key_field = OutputChoice(key, self.key_choices)
+            key_field.lineEdit().textChanged.connect(lambda *args: self.edited.emit())
+            self.table.setCellWidget(row, 0, key_field)
+        else:
+            self.table.setItem(row, 0, QtWidgets.QTableWidgetItem(key))
+        field = DriverField(driver, self.catalog, validate=self.validate, strip_namespace=self.strip_namespace)
         field.line_edit.textChanged.connect(lambda *args: self.edited.emit())
         self.table.setCellWidget(row, 1, field)
         self._fit_height()
@@ -434,6 +517,26 @@ class DictEditor(QtWidgets.QWidget):
         self._set_rows(rows)
         self.table.setCurrentCell(target, 0)
 
+    def _key_column_resized(self, column, old_size, new_size):
+        if column == 0 and not self._fitting:
+            DictEditor._key_widths[self.headers] = new_size
+
+    def _fit_key_column(self):
+        """ Sizes the name column to its longest name (dropdown arrow included), unless the user resized it. """
+        width = DictEditor._key_widths.get(self.headers)
+        if width is None:
+            metrics = self.table.fontMetrics()
+            texts = [self.headers[0]] + [key for key, _ in self._rows()]
+            if self.key_choices is not None:
+                try:
+                    texts += list(self.key_choices())
+                except Exception:
+                    pass
+            width = max(metrics.horizontalAdvance(text) for text in texts) + (48 if self.key_choices is not None else 24)
+        self._fitting = True
+        self.table.setColumnWidth(0, width)
+        self._fitting = False
+
     def _fit_height(self):
         height = self.table.horizontalHeader().height() + 4
         for row in range(self.table.rowCount()):
@@ -443,8 +546,10 @@ class DictEditor(QtWidgets.QWidget):
     def _rows(self):
         rows = []
         for row in range(self.table.rowCount()):
+            key_field = self.table.cellWidget(row, 0)
             item = self.table.item(row, 0)
-            rows.append((item.text().strip() if item else '', self.table.cellWidget(row, 1).value()))
+            key = key_field.value() if key_field is not None else (item.text().strip() if item else '')
+            rows.append((key, self.table.cellWidget(row, 1).value()))
         return rows
 
     def _set_rows(self, rows):
@@ -452,6 +557,7 @@ class DictEditor(QtWidgets.QWidget):
         for key, driver in rows:
             self.add_row(key, driver)
         self._fit_height()
+        self._fit_key_column()
 
     def value(self):
         return {key: driver for key, driver in self._rows() if key}
@@ -460,15 +566,26 @@ class DictEditor(QtWidgets.QWidget):
         self._set_rows(list(value.items()))
 
 
+def _split_joints(text):
+    """ Comma separated joint names: one name as a string, several as a list. """
+    joints = [joint.strip() for joint in text.split(',') if joint.strip()]
+    return joints[0] if len(joints) == 1 else joints
+
+
 class OptionsForm(QtWidgets.QWidget):
     """ Form generated from module constructor arguments, the field type follows the value type.
-    edited is emitted on any user change. """
+    edited is emitted on any user change.
+
+    outputs_provider (callable | None), set by the form owner: returns the {label: node} outputs of the module
+    for the form values (kwargs), offered by the bind joints dropdowns.
+    """
     edited = QtCore.Signal()
 
     def __init__(self, catalog=None, require_name=True, parent=None):
         super(OptionsForm, self).__init__(parent)
         self.catalog = catalog
         self.require_name = require_name
+        self.outputs_provider = None
         self.fields = {}
         self.form = QtWidgets.QFormLayout(self)
         self.form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
@@ -531,11 +648,32 @@ class OptionsForm(QtWidgets.QWidget):
             return field
         if isinstance(value, str):
             return DriverField(value, self.catalog, validate=key in DRIVER_KEYS)
+        # skeleton joints are not rig drivers, no catalog. Several joints are shown comma separated
+        if key == 'bind_joints' and isinstance(value, dict):
+            value = {label: joints if isinstance(joints, str) else ', '.join(joints) for label, joints in value.items()}
+            return DictEditor(value, headers=('Output', 'Joints'), strip_namespace=True, key_choices=self.module_outputs)
         if isinstance(value, dict) and all(isinstance(item, str) for item in value.values()):
             return DictEditor(value, self.catalog, validate=key in builder.CONNECTION_KINDS)
         return JsonField(value)
 
+    def module_outputs(self):
+        """ dict{str:str}: The module outputs for the current form values (outputs_provider), {} if there is
+        no provider or the values don't make a valid module. """
+        if self.outputs_provider is None:
+            return {}
+        try:
+            return self.outputs_provider(self._values())
+        except Exception:
+            logger.debug('Rig builder: no outputs for the form values', exc_info=True)
+            return {}
+
     def kwargs(self):
+        values = self._values()
+        if self.require_name and not values.get('name'):
+            raise ValueError('The module needs a name.')
+        return values
+
+    def _values(self):
         values = {}
         for key, field in self.fields.items():
             if isinstance(field, QtWidgets.QCheckBox):
@@ -546,15 +684,16 @@ class OptionsForm(QtWidgets.QWidget):
                 values[key] = field.text().strip()
             else:
                 values[key] = field.value()
-        if self.require_name and not values.get('name'):
-            raise ValueError('The module needs a name.')
+        if isinstance(values.get('bind_joints'), dict):
+            values['bind_joints'] = {label: _split_joints(joints) for label, joints in values['bind_joints'].items()}
         return values
 
 
 # ------------------------------------------------------------------ add module dialog
 
 class AddModuleDialog(QtWidgets.QDialog):
-    """ Name, side and options of a new module. Switching side flips l/r in every option.
+    """ Name, side, preset and options of a new module. Switching side flips l/r in every option, switching
+    preset (eg. Limb arm/leg) resets the options to the preset ones.
 
     Args:
         on_accept (callable | None): Called with (module kwargs, guide options) on OK, the dialog only closes
@@ -570,7 +709,9 @@ class AddModuleDialog(QtWidgets.QDialog):
         self.setMinimumWidth(460)
 
         defaults = builder.module_defaults(cls)
+        self.guide_form = None
         self.form = OptionsForm(catalog)
+        self.form.outputs_provider = self._module_outputs
         self.form.set_kwargs(defaults)
 
         side_match = guide.SIDE_TOKEN.search(defaults.get('name') or '')
@@ -580,7 +721,14 @@ class AddModuleDialog(QtWidgets.QDialog):
         self.side_combo.setCurrentText(self._side or 'l')
         self.side_combo.currentTextChanged.connect(self._side_changed)
 
+        self.preset_combo = QtWidgets.QComboBox()
+        self.preset_combo.addItems(builder.module_presets(cls))
+        self.preset_combo.setCurrentText(cls.DEFAULT_PRESET)
+        self.preset_combo.currentTextChanged.connect(self._preset_changed)
+
         top = QtWidgets.QFormLayout()
+        if cls.PRESETS:
+            top.addRow('Preset', self.preset_combo)
         if self._side:
             top.addRow('Side', self.side_combo)
 
@@ -612,6 +760,14 @@ class AddModuleDialog(QtWidgets.QDialog):
         layout.addWidget(buttons)
         self.resize(480, 560)
 
+    def _module_outputs(self, kwargs):
+        """ Outputs of the module being added, for the options and guide options (eg. chain count) shown. """
+        guide_options = {}
+        if self.guide_form is not None:
+            guide_options = {key: value for key, value in self.guide_form._values().items() if value is not None}
+        return builder.module_outputs(data={'module': builder.class_path(self.cls), 'kwargs': kwargs,
+                                            'guide_options': guide_options})
+
     def _side_changed(self, side):
         if side == self._side:
             return
@@ -622,9 +778,20 @@ class AddModuleDialog(QtWidgets.QDialog):
         self.form.set_kwargs(guide.flip_side(kwargs))
         self._side = side
 
+    def _preset_changed(self, preset):
+        kwargs = builder.module_defaults(self.cls, preset)
+        # presets are left side, flipped to the chosen side
+        side_match = guide.SIDE_TOKEN.search(kwargs.get('name') or '')
+        if side_match and side_match.group(1) != self.side_combo.currentText():
+            kwargs = guide.flip_side(kwargs)
+        self.form.set_kwargs(kwargs)
+
     def values(self):
-        """ Returns (module kwargs, guide options). """
-        return self.form.kwargs(), self.guide_form.kwargs()
+        """ Returns (module kwargs, guide options), the guide options include the preset guide positions and
+        up fallback. """
+        options = builder.preset_guide_options(self.cls, self.preset_combo.currentText())
+        options.update(self.guide_form.kwargs())
+        return self.form.kwargs(), options
 
     def accept(self):
         if self.on_accept:
@@ -742,6 +909,13 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.type_combo = QtWidgets.QComboBox()
         self.type_combo.setEditable(True)
         self.type_combo.addItems(RIG_TYPES)
+        self.scale_spin = QtWidgets.QDoubleSpinBox()
+        self.scale_spin.setRange(0.01, 1000.0)
+        self.scale_spin.setDecimals(2)
+        self.scale_spin.setSingleStep(0.25)
+        self.scale_spin.setKeyboardTracking(False)
+        self.scale_spin.setToolTip('Control shapes scale (eg. 3 for a big creature), applied on build.\n'
+                                   'Changing it rescales the controls of a built rig.')
 
         # module library
         self.library_tree = QtWidgets.QTreeWidget()
@@ -764,9 +938,33 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # selected module options
         self.options_label = QtWidgets.QLabel('Select a module guide')
         self.options_form = OptionsForm(self.catalog)
+        self.options_form.outputs_provider = self._current_module_outputs
+        # guide spec options (eg. chain count), applying a change recreates the guide
+        self.guide_form = OptionsForm(self.catalog, require_name=False)
+        self.guide_box = QtWidgets.QGroupBox('Guide Options')
+        self.snap_samples_button = QtWidgets.QPushButton('Snap Samples to Joints')
+        self.snap_samples_button.setToolTip('Move each sample guide onto the joint bound to its output\n'
+                                            '(Bind Joints, eg. bone 01 for sample_01)')
+        self.spread_samples_button = QtWidgets.QPushButton('Spread Samples')
+        self.spread_samples_button.setToolTip('Spread the sample guides evenly along the guides again')
+        self.samples_row = QtWidgets.QWidget()
+        samples_layout = QtWidgets.QHBoxLayout(self.samples_row)
+        samples_layout.setContentsMargins(0, 0, 0, 0)
+        samples_layout.addWidget(self.snap_samples_button)
+        samples_layout.addWidget(self.spread_samples_button)
+        guide_box_layout = QtWidgets.QVBoxLayout(self.guide_box)
+        guide_box_layout.addWidget(self.guide_form)
+        guide_box_layout.addWidget(self.samples_row)
+        self.guide_box.setVisible(False)
+        options_widget = QtWidgets.QWidget()
+        options_widget_layout = QtWidgets.QVBoxLayout(options_widget)
+        options_widget_layout.setContentsMargins(0, 0, 0, 0)
+        options_widget_layout.addWidget(self.guide_box)
+        options_widget_layout.addWidget(self.options_form)
+        options_widget_layout.addStretch()
         self.options_scroll = QtWidgets.QScrollArea()
         self.options_scroll.setWidgetResizable(True)
-        self.options_scroll.setWidget(self.options_form)
+        self.options_scroll.setWidget(options_widget)
         self.apply_button = accent(QtWidgets.QPushButton('Apply'), 'blue')
         self.revert_button = QtWidgets.QPushButton('Revert')
 
@@ -774,6 +972,16 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.show_guides_check = QtWidgets.QCheckBox('Show Guides')
         self.save_button = QtWidgets.QPushButton('Save Guides...')
         self.load_button = QtWidgets.QPushButton('Load Guides...')
+        self.save_button.setToolTip('Save the guides, rig settings and control shapes (captured from the rig if built)')
+        self.presets_button = QtWidgets.QToolButton()
+        self.presets_button.setText('Presets ▾')
+        self.presets_button.setToolTip('Load a guide preset (eg. biped, quadruped) or save the scene guides as one.\n'
+                                       'Presets hold the guides and control shapes, not the asset name and type.')
+        self.presets_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.presets_button.setMenu(QtWidgets.QMenu(self.presets_button))
+        self.reset_shapes_button = QtWidgets.QPushButton('Reset Shapes')
+        self.reset_shapes_button.setToolTip('Forget the stored control shapes: the next build uses the default shapes.\n'
+                                            'Shapes are stored when unbuilding and saving the guides.')
         self.check_button = QtWidgets.QPushButton('Check')
         self.check_button.setToolTip('Check the modules connections: drivers nothing creates, nodes created\n'
                                      'by two modules, missing inputs... (also run before building)')
@@ -786,6 +994,10 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.status_label = QtWidgets.QLabel()
         self.status_label.setWordWrap(True)
         self.status_label.setStyleSheet('color: #999999;')
+        # shown while building
+        self.build_progress = QtWidgets.QProgressBar()
+        self.build_progress.setMinimumWidth(260)
+        self.build_progress.setVisible(False)
 
     def create_layout(self):
         settings = QtWidgets.QHBoxLayout()
@@ -793,6 +1005,8 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         settings.addWidget(self.asset_edit, 2)
         settings.addWidget(QtWidgets.QLabel('Type'))
         settings.addWidget(self.type_combo, 1)
+        settings.addWidget(QtWidgets.QLabel('Control Scale'))
+        settings.addWidget(self.scale_spin)
 
         library_box = QtWidgets.QGroupBox('Modules')
         library_layout = QtWidgets.QVBoxLayout(library_box)
@@ -831,6 +1045,8 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         build_row.addWidget(self.show_guides_check)
         build_row.addWidget(self.save_button)
         build_row.addWidget(self.load_button)
+        build_row.addWidget(self.presets_button)
+        build_row.addWidget(self.reset_shapes_button)
         build_row.addStretch()
         build_row.addWidget(self.check_button)
         build_row.addWidget(self.unbuild_button)
@@ -840,11 +1056,15 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         layout.addLayout(settings)
         layout.addWidget(splitter, 1)
         layout.addLayout(build_row)
-        layout.addWidget(self.status_label)
+        status_row = QtWidgets.QHBoxLayout()
+        status_row.addWidget(self.status_label, 1)
+        status_row.addWidget(self.build_progress)
+        layout.addLayout(status_row)
 
     def create_connections(self):
         self.asset_edit.editingFinished.connect(self.save_settings)
         self.type_combo.currentTextChanged.connect(self.save_settings)
+        self.scale_spin.valueChanged.connect(self.save_control_scale)
         self.library_tree.itemDoubleClicked.connect(lambda *args: self.add_module())
         self.add_button.clicked.connect(self.add_module)
         self.reload_code_button.clicked.connect(self.reload_code)
@@ -855,9 +1075,14 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.apply_button.clicked.connect(self.apply_options)
         self.revert_button.clicked.connect(lambda: self.show_options(force=True))
         self.options_form.edited.connect(self._update_options_label)
+        self.guide_form.edited.connect(self._update_options_label)
+        self.snap_samples_button.clicked.connect(self.snap_sample_guides)
+        self.spread_samples_button.clicked.connect(self.spread_sample_guides)
         self.show_guides_check.toggled.connect(self.toggle_guides)
         self.save_button.clicked.connect(self.save_guides)
         self.load_button.clicked.connect(self.load_guides)
+        self.presets_button.menu().aboutToShow.connect(self._fill_presets_menu)
+        self.reset_shapes_button.clicked.connect(self.reset_shapes)
         self.check_button.clicked.connect(self.show_check)
         self.build_button.clicked.connect(self.build_rig)
         self.unbuild_button.clicked.connect(self.unbuild_rig)
@@ -906,11 +1131,12 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
     def refresh(self):
         self.populate_library()
         settings = builder.rig_settings()
-        for widget in (self.asset_edit, self.type_combo):
+        for widget in (self.asset_edit, self.type_combo, self.scale_spin):
             widget.blockSignals(True)
         self.asset_edit.setText(settings['asset_name'])
         self.type_combo.setCurrentText(settings['rig_type'])
-        for widget in (self.asset_edit, self.type_combo):
+        self.scale_spin.setValue(settings['control_scale'])
+        for widget in (self.asset_edit, self.type_combo, self.scale_spin):
             widget.blockSignals(False)
         self.refresh_guides()
 
@@ -981,6 +1207,7 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         has_guides = self.guides_tree.topLevelItemCount() > 0
         self.build_button.setEnabled(has_guides and not built)
         self.check_button.setEnabled(has_guides)
+        self.reset_shapes_button.setEnabled(bool(builder.control_shapes()))
         self.unbuild_button.setEnabled(built)
         self.show_guides_check.blockSignals(True)
         self.show_guides_check.setChecked(builder.guides_visible())
@@ -1052,9 +1279,15 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         except ValueError:
             # eg. an emptied name
             return True
-        stored = guide.module_kwargs(self._current_root)
-        return any(json.dumps(value, sort_keys=True) != json.dumps(stored.get(key), sort_keys=True)
-                   for key, value in values.items())
+        def differs(edited, stored):
+            return any(json.dumps(value, sort_keys=True) != json.dumps(stored.get(key), sort_keys=True)
+                       for key, value in edited.items())
+        return (differs(values, guide.module_kwargs(self._current_root)) or
+                differs(self.guide_form.kwargs(), builder.shown_guide_options(self._current_root)))
+
+    def _guide_options(self):
+        """ The guide options being edited, None if the module has none. """
+        return self.guide_form.kwargs() if self.guide_form.fields else None
 
     def _update_options_label(self):
         text = self._options_label_text
@@ -1081,7 +1314,7 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if answer == QtWidgets.QMessageBox.Apply:
             cmds.undoInfo(openChunk=True, chunkName='apply_options')
             try:
-                builder.update_module(self._current_root, self.options_form.kwargs())
+                builder.update_module(self._current_root, self.options_form.kwargs(), self._guide_options())
             except Exception as error:
                 logger.error(traceback.format_exc())
                 QtWidgets.QMessageBox.warning(self, WINDOW_TITLE, str(error) or type(error).__name__)
@@ -1093,6 +1326,15 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             QtCore.QTimer.singleShot(0, self.refresh_guides)
         self._current_root = None
         return True
+
+    def _current_module_outputs(self, kwargs):
+        """ Outputs of the selected guide module with the options being edited (applied or not). """
+        if not self._current_root or not cmds.objExists(self._current_root):
+            return {}
+        data = guide.get_guide_data(self._current_root)
+        guide_options = dict(data.get('guide_options', {}))
+        guide_options.update({key: value for key, value in (self._guide_options() or {}).items() if value is not None})
+        return builder.module_outputs(data=dict(data, kwargs=kwargs, guide_options=guide_options))
 
     def show_options(self, force=False):
         """ Shows the selected guide options.
@@ -1115,14 +1357,19 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if not enabled:
             self._current_root = None
             self.options_form.clear()
+            self.guide_form.clear()
+            self.guide_box.setVisible(False)
             self.options_label.setText('Select a module guide' if not roots else '{} modules selected'.format(len(roots)))
             return
         data = guide.get_guide_data(roots[0])
         self._current_root = roots[0]
-        label = data['module'].rsplit('.', 1)[-1]
-        if data.get('guide_options'):
-            label += '  ' + ', '.join('{}: {}'.format(k, v) for k, v in data['guide_options'].items())
-        self._options_label_text = label
+        self._options_label_text = data['module'].rsplit('.', 1)[-1]
+        # guide form first, the options form bind joints dropdown reads it
+        self.guide_form.set_kwargs(builder.shown_guide_options(data=data))
+        self.guide_box.setVisible(bool(self.guide_form.fields))
+        self.samples_row.setVisible(builder.has_sample_guides(self._current_root))
+        self.guide_box.setToolTip(inspect.cleandoc(guide._import_class(data['module']).guide_spec.__doc__ or '') +
+                                  '\n\nApplying a change recreates the guide, the guides kept keep their placement.')
         self.options_form.set_kwargs(guide.module_kwargs(data=data))
         self._update_options_label()
 
@@ -1131,15 +1378,42 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
     def apply_options(self):
         if not self._current_root:
             return
-        root = builder.update_module(self._current_root, self.options_form.kwargs())
+        root = builder.update_module(self._current_root, self.options_form.kwargs(), self._guide_options())
         self.refresh_guides(select_roots=[root])
         self.status_label.setText('Options applied to {}.'.format(guide.get_guide_data(root)['kwargs']['name']))
+
+    @report_errors
+    @undo_chunk
+    def snap_sample_guides(self):
+        if not self._current_root:
+            return
+        if self.options_dirty():
+            self.status_label.setText('Apply or Revert the {} options first.'.format(self._current_name()))
+            return
+        snapped, missing = builder.snap_sample_guides(self._current_root)
+        message = 'Snapped {} sample guides.'.format(len(snapped))
+        if missing:
+            message += ' No bind joint for: {}.'.format(', '.join(missing))
+        self.status_label.setText(message)
+
+    @report_errors
+    @undo_chunk
+    def spread_sample_guides(self):
+        if self._current_root:
+            builder.spread_sample_guides(self._current_root)
+            self.status_label.setText('Sample guides spread along {}.'.format(self._current_name()))
 
     # -------------------------------------------------------------- actions
 
     def save_settings(self):
         builder.set_rig_settings(asset_name=self.asset_edit.text().strip() or builder.DEFAULT_SETTINGS['asset_name'],
                                  rig_type=self.type_combo.currentText().strip() or builder.DEFAULT_SETTINGS['rig_type'])
+
+    @report_errors
+    @undo_chunk
+    def save_control_scale(self, value):
+        builder.set_rig_settings(control_scale=value)
+        self.status_label.setText('Control scale set to {:g}.'.format(value))
 
     @report_errors
     def add_module(self):
@@ -1205,7 +1479,18 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.save_settings()
         builder.save(file_path)
         cmds.optionVar(stringValue=(LAST_DIR_OPTION, os.path.dirname(file_path)))
-        self.status_label.setText('Saved guides to {}'.format(file_path))
+        self.status_label.setText('Saved guides and {} control shapes to {}'.format(len(builder.control_shapes()), file_path))
+        self.update_state()
+
+    @report_errors
+    def reset_shapes(self):
+        answer = QtWidgets.QMessageBox.question(
+            self, WINDOW_TITLE, 'Forget the {} stored control shapes?\n\nThe next build uses the default shapes.'.format(
+                len(builder.control_shapes())), QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel)
+        if answer == QtWidgets.QMessageBox.Yes:
+            builder.clear_control_shapes()
+            self.update_state()
+            self.status_label.setText('Control shapes reset.')
 
     @report_errors
     @undo_chunk
@@ -1213,18 +1498,70 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         file_path, _ = QtWidgets.QFileDialog.getOpenFileName(self, 'Load Guides', last_dir(), 'Guides (*.json)')
         if not file_path:
             return
-        clear = True
-        if builder.list_modules():
-            answer = QtWidgets.QMessageBox.question(
-                self, WINDOW_TITLE, 'Replace the guides in the scene?\n\nNo adds the loaded guides to them.',
-                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No | QtWidgets.QMessageBox.Cancel)
-            if answer == QtWidgets.QMessageBox.Cancel:
-                return
-            clear = answer == QtWidgets.QMessageBox.Yes
+        clear = self._ask_clear()
+        if clear is None:
+            return
         roots = builder.load(file_path, clear=clear)
         cmds.optionVar(stringValue=(LAST_DIR_OPTION, os.path.dirname(file_path)))
         self.refresh()
         self.status_label.setText('Loaded {} guides from {}'.format(len(roots), file_path))
+
+    def _ask_clear(self):
+        """ Asks whether loaded guides replace the scene ones.
+
+        Returns:
+            bool | None: True to replace, False to add, None if cancelled.
+        """
+        if not builder.list_modules():
+            return True
+        answer = QtWidgets.QMessageBox.question(
+            self, WINDOW_TITLE, 'Replace the guides in the scene?\n\nNo adds the loaded guides to them.',
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No | QtWidgets.QMessageBox.Cancel)
+        if answer == QtWidgets.QMessageBox.Cancel:
+            return None
+        return answer == QtWidgets.QMessageBox.Yes
+
+    def _fill_presets_menu(self):
+        menu = self.presets_button.menu()
+        menu.clear()
+        names = builder.guide_presets()
+        for name in names:
+            action = menu.addAction(nice_name(name))
+            action.setToolTip(builder.preset_path(name))
+            action.triggered.connect(lambda checked=False, name=name: self.load_preset(name))
+        if not names:
+            menu.addAction('No guide presets').setEnabled(False)
+        menu.addSeparator()
+        menu.addAction('Save as Preset...').triggered.connect(lambda checked=False: self.save_preset())
+
+    @report_errors
+    @undo_chunk
+    def load_preset(self, name):
+        clear = self._ask_clear()
+        if clear is None:
+            return
+        roots = builder.load_preset(name, clear=clear)
+        self.refresh()
+        self.status_label.setText('Loaded {} guides from the {} preset.'.format(len(roots), name))
+
+    @report_errors
+    def save_preset(self, name=None):
+        if name is None:
+            name, ok = QtWidgets.QInputDialog.getText(self, WINDOW_TITLE, 'Guide preset name (eg. biped, quadruped):')
+            if not ok:
+                return
+        name = name.strip()
+        overwrite = False
+        if name in builder.guide_presets():
+            answer = QtWidgets.QMessageBox.question(
+                self, WINDOW_TITLE, 'Replace the "{}" guide preset?'.format(name),
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel)
+            if answer != QtWidgets.QMessageBox.Yes:
+                return
+            overwrite = True
+        file_path = builder.save_preset(name, overwrite=overwrite)
+        self.status_label.setText('Saved the {} guide preset to {}'.format(name, file_path))
+        self.update_state()
 
     @report_errors
     @undo_chunk
@@ -1242,15 +1579,37 @@ class RigBuilderUI(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             if answer != QtWidgets.QMessageBox.Yes:
                 self.show_check()
                 return
-        result = builder.build()
+        self.build_progress.setValue(0)
+        self.build_progress.setVisible(True)
+        try:
+            result = builder.build(progress=self._show_build_progress)
+        finally:
+            self.build_progress.setVisible(False)
         self.refresh_guides()
         message = 'Built {} with {} modules.'.format(result['rig'], len(result['modules']))
+        if result['control_shapes']:
+            message += ' {} stored control shapes applied.'.format(len(result['control_shapes']))
+        if result['outdated_shapes']:
+            message += ' {} stored control shapes replaced by their new default shape (shape options changed).'.format(
+                len(result['outdated_shapes']))
         self.status_label.setText(message)
+        warnings = []
         if result['missing_inputs']:
-            QtWidgets.QMessageBox.warning(
-                self, WINDOW_TITLE,
-                message + '\n\nThese drivers don\'t exist, their temporary inputs were kept:\n\n' +
-                '\n'.join(name.replace('_tmpinp', '') for name in result['missing_inputs']))
+            warnings.append('These drivers don\'t exist, their temporary inputs were kept:\n\n' +
+                            '\n'.join(name.replace('_tmpinp', '') for name in result['missing_inputs']))
+        if result['missing_joints']:
+            warnings.append('These bind joints don\'t exist, they are not driven:\n\n' +
+                            '\n'.join(result['missing_joints']))
+        if warnings:
+            QtWidgets.QMessageBox.warning(self, WINDOW_TITLE, '\n\n'.join([message] + warnings))
+
+    def _show_build_progress(self, step, total, message):
+        self.build_progress.setMaximum(total)
+        self.build_progress.setValue(step)
+        self.build_progress.setFormat('{} (%v/%m)'.format(message))
+        self.status_label.setText(message + '...')
+        # repaint only: user input waits for the build to finish
+        QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ExcludeUserInputEvents)
 
     @report_errors
     def show_check(self):

@@ -66,7 +66,10 @@ def add_space(dag_node, space_drivers=[], space_names=[], attr_obj=None, split_c
     for i, space in enumerate(space_names):
         space_transform = create_node('transform', dag_node, parent=parent, matrix=matrix, add_to_tags=space, suffix='SPACE')
         conn_dict['nodes'].append(space_transform)
-        connect.matrix_constraint(space_drivers[i], space_transform, attr='rt')
+        # drivers built later are temporary inputs (*_tmpinp): the constraint is stored on them so
+        # replace_temporary_inputs() rebuilds it with the real driver, otherwise the space loses its driver
+        connect.matrix_constraint(space_drivers[i], space_transform, attr='rt',
+                                  store=space_drivers[i].endswith('_tmpinp'))
         if split_channels:
             t_attr = attribute.add_blend_attribute(attr_obj, space + '_translate')
             r_attr = attribute.add_blend_attribute(attr_obj, space + '_rotate')
@@ -84,6 +87,12 @@ def add_space(dag_node, space_drivers=[], space_names=[], attr_obj=None, split_c
 
 
 def rebuild_space(conn_dict, isStorable=True):
+    """Deletes the stored space nodes and rebuilds the space with add_space from the stored attributes.
+
+    Args:
+        conn_dict (dict): Space data stored by add_space ('nodes' and 'attributes').
+        isStorable (bool): Passed as add_space store, the stored store value is ignored.
+    """
     cmds.delete(conn_dict['nodes'])
 
     attrs = conn_dict['attributes']

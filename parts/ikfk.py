@@ -8,6 +8,22 @@ from rigging.parts.base import BaseChain
 
 
 class IKFK(object):
+    """Builds two driver chains and a driven chain blending between them with blendMatrix nodes.
+
+    Each driven obj gets its local matrix blended from driverA (at 0) to driverB (at 1). Exposes driverA,
+    driverB and driven (BaseChain objects, no zero groups), blend_nodes and, with attr_obj, blend_attribute.
+
+    Args:
+        name (str): Base name of the chains.
+        matrices (list[om.MMatrix]): One matrix per chain element.
+        attr_obj (str | None): Node holding the blend attribute (created if missing), connected to the
+            blendMatrix envelopes.
+        blend_attr (str): Blend attribute name.
+        parent (str | None): Parent of the three chains.
+        driverA_tags (str): Tags of the driverA chain names (FK by default).
+        driverB_tags (str): Tags of the driverB chain names (IK by default).
+        driven_tags (str): Tags of the driven chain and blend node names.
+    """
     def __init__(self,
                  name,
                  matrices,

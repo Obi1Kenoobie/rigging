@@ -7,6 +7,23 @@ from rigging.utils import math, attribute, connect, globals, common
 
 
 class FootRoll(object):
+    """Builds the foot roll pivots chain (foot > heel > tip > ball > ankle) driven by footroll attributes.
+
+    Exposes foot, heel, tip, ball and ankle (Base objects), the foot top holding the 'footroll' and
+    'footroll_angle' attributes. ankle.obj is aim constrained to the ball.
+
+    Args:
+        name (str): Base name of the created nodes.
+        ankle_matrix (om.MMatrix): Ankle matrix, its orientation is used by all the pivots.
+        ball_matrix (om.MMatrix): Ball matrix, aligned to the ankle matrix.
+        parent (str | None): Parent of the foot top.
+        heel_offset (float): Heel distance from the ankle along the foot direction (ankle to ball).
+        tip_offset (float): Toe tip distance from the ball along the foot direction.
+        aim_axis (str): Ankle aim axis towards the ball, eg. '-y'.
+        up_axis (str): Ankle up axis, eg. '+z'.
+        heel_position (om.MVector | list[float] | None): See __init__.
+        tip_position (om.MVector | list[float] | None): See __init__.
+    """
     def __init__(self, name, ankle_matrix, ball_matrix, parent=None, heel_offset=-6.0, tip_offset=6.0, aim_axis='-y', up_axis='+z',
                  heel_position=None, tip_position=None):
         """ Foot roll pivots chain (heel > tip > ball > ankle).
@@ -67,6 +84,7 @@ class FootRoll(object):
         self._build_setup()
 
     def _build_structure(self):
+        """Creates the pivot hierarchy and aim constrains the ankle to the ball (up from an ankle_up group)."""
         self.foot = Base(self.name, self.ankle_mtx, parent=self.parent, obj=False, add_to_tags='foot')
         self.heel = Base(self.name, self.heel_mtx, parent=self.foot.bottom, obj=False, ofs=True, add_to_tags='heel')
         self.tip = Base(self.name, self.tip_mtx, parent=self.heel.bottom, obj=False, ofs=True, add_to_tags='tip')
@@ -84,6 +102,11 @@ class FootRoll(object):
                            snap=True)
     
     def _build_setup(self):
+        """Adds the footroll attributes on the foot top and drives the heel, tip and ball ofs rotateZ.
+
+        Positive footroll values rotate the heel. Negative values rotate the ball until footroll_angle is
+        reached, the tip takes the rest.
+        """
         # adding attributes to top group
         attribute.add_attribute(self.foot.top, 'footroll')
         attribute.add_attribute(self.foot.top, 'footroll_angle', min=0.0, dv=45.0)

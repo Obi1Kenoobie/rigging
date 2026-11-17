@@ -29,6 +29,9 @@ class Wing(Limb):
     (first, last and evenly spread in between); every item root blends the offsets of its two
     closest masters by its position in the row, then has its own controls on top.
 
+    outputs() lists the feather/finger items too (eg. 'primaries 01', 'fingers 01 01', 'fingers 01 end'),
+    so their joints can be bound.
+
     Outputs: self.output_joints (blended shoulder, elbow, wrist, tip),
     self.feather_outputs ({row: [[item transforms root to end]]}),
     self.feather_ctrls ({row: [item root controls]}) and self.feather_masters ({row: [controls]}).
@@ -60,8 +63,15 @@ class Wing(Limb):
             position weight, first item closest to driver_a (a single item gets 0.5).
         stretch (bool): If True the IK arm stretches past full extension ('stretch', 'upperLength' and
             'lowerLength' attributes on the IK hand control) and the FK controls get a 'length' attribute.
+        pv_aim_rows (list[str] | None): Rows whose master controls aim at the pole vector control in IK
+            (eg. a membrane web), rest pose kept. Each master gets an 'aimPoleVector' attribute (0: off, 1: on),
+            multiplied by the IKFK blend.
         **kwargs: Passed to Limb.
     """
+    # Limb presets (arm/leg) don't apply to wings
+    PRESETS = {}
+    DEFAULT_PRESET = 'default'
+
     def __init__(self,
                  name='wing_l',
                  fk_names=['humerus', 'forearm', 'hand'],
@@ -84,9 +94,11 @@ class Wing(Limb):
                  hand_size=6.0,
                  row_blends=None,
                  stretch=False,
+                 pv_aim_rows=None,
                  **kwargs):
 
         self.masters_per_row = masters_per_row
+        self.pv_aim_rows = list(pv_aim_rows or [])
         self.row_blends = dict(row_blends or {})
         self.feather_size = feather_size
         self.master_size = master_size
@@ -178,7 +190,7 @@ class Wing(Limb):
         self.module_matrices = matrices
 
     def outputs(self):
-        # the arm outputs plus the hand segment (feathers/fingers aren't listed)
+        # the arm outputs plus the hand segment and the feather/finger items
         outputs = super(Wing, self).outputs()
         hand = self.fk_names[2]
         part = self.sub_part(hand)
@@ -186,6 +198,37 @@ class Wing(Limb):
         outputs['ik ' + hand] = self.node_name(part=part, tags='ik', suffix='ctrl')
         for i in (1, 2):
             outputs['{} bone {:02d}'.format(hand, i)] = self.node_name(part=part, index=i, tags='ikfk')
+        outputs.update(self._feather_outputs())
+        return outputs
+
+    def _row_lengths(self):
+        """ Returns {row: [(item name or None, matrix count)]}, from the guide options or the feathers matrices. """
+        layout = self.guide_options.get('feathers')
+        if layout:
+            rows = {}
+            for row, row_layout in layout.items():
+                count, joints = self._guide_row_layout(row_layout)
+                rows[row] = [(None, joints)] * count
+            return rows
+        rows = (self.module_matrices or {}).get('feathers') or {}
+        return {row: [(name, len(chain)) for name, chain in self._row_items(items)] for row, items in rows.items()}
+
+    def _feather_outputs(self):
+        """ Feather/finger outputs: '<row> 01' (feather control), '<row> 01 01'... (finger controls) and
+            '<row> 01 end' (finger end node). Named items use their name instead of the index.
+        """
+        outputs = {}
+        for row, items in self._row_lengths().items():
+            for i, (item_name, length) in enumerate(items):
+                label = '{} {}'.format(row, item_name or '{:02d}'.format(i + 1))
+                if length == 1:
+                    outputs[label] = self.node_name(index=i + 1, tags=[row, 'feather'], suffix='ctrl')
+                    continue
+                item = Name(self._item_name(row, i, item_name))
+                part = '{}{}'.format(item.part or '', item.partindex or '')
+                for j in range(1, length):
+                    outputs['{} {:02d}'.format(label, j)] = self.node_name(part=part, index=j, suffix='ctrl')
+                outputs[label + ' end'] = self.node_name(part=part, index='end')
         return outputs
 
     def build(self, **kwargs):
@@ -194,9 +237,14 @@ class Wing(Limb):
 
         # IK hand control, built first as it drives the Limb IK handle
         # named after the module (eg. wingHand_l), so it never collides with a Hand module or another wing
+        # behavior mirrored on the right side like the Hand module IK control: turned 180 degrees around z with
+        # a -1 z scale its axes are the left ones mirrored, so translations mirror too (what it drives keeps its offset)
         hand_name = self.sub_name(self.fk_names[2])
+        hand_ik_mtx = self.module_matrices['bone03']
+        if self.side == 'r':
+            hand_ik_mtx = math.create_matrix(rotation=[0.0, 0.0, 180.0]) * hand_ik_mtx
         self.hand_ik_ctrl = Control(hand_name,
-                                    self.module_matrices['bone03'],
+                                    hand_ik_mtx,
                                     parent=self.hierarchy['ik'],
                                     add_to_tags='ik',
                                     lock_s='xyz',
@@ -204,7 +252,8 @@ class Wing(Limb):
                                     size=self.hand_size,
                                     line_width=3.0,
                                     space_names=list(self.spaces.keys()),
-                                    space_drivers=list(self.spaces.values()))
+                                    space_drivers=list(self.spaces.values()),
+                                    mirror_axis='z' if self.side == 'r' else None)
 
         matrix_constraint(self.inputs['ik'], self.hand_ik_ctrl.top, store=True)
         self.module_ctrls.append(self.hand_ik_ctrl.ctrl)
@@ -331,6 +380,8 @@ class Wing(Limb):
             self._row_item_names[row] = [item_name for item_name, _ in items]
 
             # master controls, placed on their item root
+            # masters: local matrix plugs (control, or offset + control when aiming at the pole vector)
+            pv_aim = row in self.pv_aim_rows
             masters = []
             for name, index in zip(create_chain_names(len(indices), name=self.name), indices):
                 root_matrix = items[index][1][0]
@@ -338,13 +389,15 @@ class Wing(Limb):
                                  root_matrix,
                                  parent=self.feathers_group,
                                  add_to_tags=[row, 'master'],
+                                 ofs=pv_aim,
                                  lock_s='xyz',
                                  shape_type='diamond',
                                  size=self.master_size,
                                  line_width=3.0,
                                  rgb_color=[1.0, 0.8, 0.1])
                 matrix_constraint(bones[self._closest_bone(root_matrix)], master.top)
-                masters.append(master)
+                masters.append(self._aim_at_pole_vector(master) if pv_aim else '{}.matrix'.format(master.ctrl))
+                self.feather_masters.setdefault(row, []).append(master.ctrl)
 
             single_names = create_chain_names(len(items), name=self.name)
             root_ctrls = []
@@ -391,7 +444,6 @@ class Wing(Limb):
                 outputs.append(item_outputs)
                 self.module_ctrls.extend(item_ctrls)
 
-            self.feather_masters[row] = [master.ctrl for master in masters]
             self.feather_ctrls[row] = root_ctrls
             self.feather_outputs[row] = outputs
             self.module_ctrls.extend(self.feather_masters[row])
@@ -435,17 +487,61 @@ class Wing(Limb):
         cmds.connectAttr(top + '.rotateOrder', decomp + '.inputRotateOrder')
         cmds.connectAttr(decomp + '.outputRotate', top + '.rotate')
 
+    def _aim_at_pole_vector(self, master):
+        """ Aims the master offset group at the pole vector control, blended by an 'aimPoleVector' attribute
+            times the IKFK blend (IK only). The rest pose is kept: the aim axis is the rest direction to the
+            pole vector.
+
+        Returns:
+            str: Master local matrix plug (control then offset), driving the row items.
+        """
+        rest = math.get_matrix(master.top)
+        origin = om.MVector(math.translation_from_matrix(rest))
+        target = om.MVector(math.translation_from_matrix(math.get_matrix(self.pv_ctrl.ctrl)))
+        inverse = rest.inverse()
+        aim_axis = ((target - origin) * inverse).normal()
+        # up: the local axis furthest from the aim axis, made orthogonal, aligned with the master rest frame
+        up_axis = min((om.MVector(1, 0, 0), om.MVector(0, 1, 0), om.MVector(0, 0, 1)), key=lambda axis: abs(axis * aim_axis))
+        up_axis = (up_axis - aim_axis * (up_axis * aim_axis)).normal()
+
+        aim = create_node('aimMatrix', master.ctrl, add_to_tags=['pv', 'aim'])
+        cmds.connectAttr(master.top + '.worldMatrix[0]', aim + '.inputMatrix')
+        cmds.connectAttr(self.pv_ctrl.ctrl + '.worldMatrix[0]', aim + '.primaryTargetMatrix')
+        cmds.setAttr(aim + '.primaryInputAxis', *aim_axis, type='double3')
+        cmds.connectAttr(master.top + '.worldMatrix[0]', aim + '.secondaryTargetMatrix')
+        cmds.setAttr(aim + '.secondaryInputAxis', *up_axis, type='double3')
+        cmds.setAttr(aim + '.secondaryTargetVector', *up_axis, type='double3')
+        cmds.setAttr(aim + '.secondaryMode', 2)
+
+        local = create_node('multMatrix', master.ctrl, add_to_tags=['pv', 'local'])
+        cmds.connectAttr(aim + '.outputMatrix', local + '.matrixIn[0]')
+        cmds.connectAttr(master.top + '.worldInverseMatrix[0]', local + '.matrixIn[1]')
+
+        add_attribute(master.ctrl, 'aimPoleVector', min=0.0, max=1.0, dv=1.0)
+        weight = create_node('multDoubleLinear', master.ctrl, add_to_tags=['pv', 'aim'])
+        cmds.connectAttr(master.ctrl + '.aimPoleVector', weight + '.input1')
+        cmds.connectAttr(self.ikfk, weight + '.input2')
+        blend = create_node('blendMatrix', master.ctrl, add_to_tags=['pv', 'aim'])
+        cmds.connectAttr(local + '.matrixSum', blend + '.target[0].targetMatrix')
+        cmds.connectAttr(weight + '.output', blend + '.target[0].weight')
+        cmds.connectAttr(blend + '.outputMatrix', master.ofs + '.offsetParentMatrix')
+
+        combined = create_node('multMatrix', master.ctrl, add_to_tags=['pv', 'master'])
+        cmds.connectAttr(master.ctrl + '.matrix', combined + '.matrixIn[0]')
+        cmds.connectAttr(blend + '.outputMatrix', combined + '.matrixIn[1]')
+        return combined + '.matrixSum'
+
     @staticmethod
     def _connect_masters(masters, indices, index, ofs, name):
-        """ Drives the item root offset with the blend of its two closest masters. """
+        """ Drives the item root offset with the blend of its two closest masters (local matrix plugs). """
         m = max(k for k, master_index in enumerate(indices) if master_index <= index)
         if indices[m] == index or m == len(indices) - 1:
-            cmds.connectAttr('{}.matrix'.format(masters[m].ctrl), '{}.offsetParentMatrix'.format(ofs))
+            cmds.connectAttr(masters[m], '{}.offsetParentMatrix'.format(ofs))
             return
 
         weight = (index - indices[m]) / float(indices[m + 1] - indices[m])
         blend = create_node('blendMatrix', name, add_to_tags='master')
-        cmds.connectAttr('{}.matrix'.format(masters[m].ctrl), '{}.inputMatrix'.format(blend))
-        cmds.connectAttr('{}.matrix'.format(masters[m + 1].ctrl), '{}.target[0].targetMatrix'.format(blend))
+        cmds.connectAttr(masters[m], '{}.inputMatrix'.format(blend))
+        cmds.connectAttr(masters[m + 1], '{}.target[0].targetMatrix'.format(blend))
         cmds.setAttr('{}.target[0].weight'.format(blend), weight)
         cmds.connectAttr('{}.outputMatrix'.format(blend), '{}.offsetParentMatrix'.format(ofs))
